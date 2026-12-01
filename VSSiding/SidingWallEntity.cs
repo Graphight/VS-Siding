@@ -376,7 +376,7 @@ public class SidingWallEntity : BlockEntity
     }
 
     // Under a roof the shape is cut into a staircase first (RoofCut.Staircase).
-    private static MeshData Tesselate(
+    internal static MeshData Tesselate(
         ITesselatorAPI tesselator, Shape shape, ITexPositionSource texSource, Vec3f rotation, string[] selectiveElements, HalfSpace[][]? cut)
     {
         tesselator.TesselateShape("vssiding-wall", cut == null ? shape : RoofCut.Staircase(shape, selectiveElements, rotation, cut),

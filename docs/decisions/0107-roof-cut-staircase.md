@@ -31,17 +31,17 @@ The click-through was a separate fault.
 
 ## Design
 **The cut is a staircase in the shape, not a clip of the mesh.**
-`RoofCut.Staircase` copies the wall's shape, and each selected element the cut crosses becomes one-voxel strips along the way the cut falls further across it, as `ClipBoxes` picks for collision.
-Each strip is as high as the cut at its middle, read by turning the strip's point through the mesh rotation `TesselateShape` applies.
-A strip wholly over the cut is dropped, and an element wholly under it is kept as it is.
-`SubBox` cuts each strip from its element with every face's uv clipped to match, face rotation included, a runtime port of `WallShapeGen`'s clip, so a strip samples the same texels the element drew there.
+`RoofCut.Staircase` copies the wall's shape, and each selected element the cut crosses is cut at every voxel along each way the cut falls across it: into strips under a slope, and into columns under a hip or valley, where it falls both ways.
+Each piece is as high as the cut at its middle, read by turning the point through the mesh rotation `TesselateShape` applies.
+A piece wholly over the cut is dropped, and an element wholly under it is kept as it is.
+`SubBox` cuts each piece from its element with every face's uv clipped to match, face rotation included, a runtime port of `WallShapeGen`'s clip, so a piece samples the same texels the element drew there.
 The vanilla tesselator then lays every face as a rectangle, so board direction, shading and texture follow the wall's own on both render paths.
 `SidingWallEntity.Tesselate` tesselates the staircase in place of calling `ClipMesh` and `Caps`, which are gone with their helpers; the mesh cache key still carries the cut.
 
 **Faces the cut opens are filled in.**
-A strip's top under the cut, and the riser at each end facing a lower strip, can be faces the element left out because another element covered them before the cut.
+A piece's top under the cut, and each side facing a lower piece or the element's own end, can be faces the element left out because another element covered them before the cut.
 `Filled` gives each such face its opposite face's texture, or the up face's, or any the element has, with uvs from the face's own voxels.
-Between two strips of one element only the taller one's riser is drawn, so a glazed pane shows no seam where its strips meet.
+Between two pieces of one element only the taller one's side is drawn, so a glazed pane shows no seam where its pieces meet.
 
 **Collision and selection keep 0106's eight strips.**
 `ClipBoxes` is unchanged, and the selection outline keeps one box per strip.
@@ -58,7 +58,9 @@ Collision is unchanged, so a bare frame under a roof still lets a player through
 
 ## Consequences & open questions
 - A gable wall's top is a staircase of one-voxel steps rather than a smooth slope.
-- A strip is as high as the cut at its middle, so its low end stands over the slope by half the cut's fall across one voxel and its high end falls short by as much; whether that shows through a roof's thinnest pieces is unseen in game.
-- A cut element draws a strip per voxel along its fall, so a hosted wall's mesh has more faces than 0106's clip gave it.
-- The staircase is checked by unit tests that redraw the mesh as the SSBO path does and compare each face with the mesh the tesselator laid out; the SSBO path itself has not been run, since the playtest machine is a Mac and never takes it.
+- A piece is as high as the cut at its middle, so its lowest corner stands over the slope by half the cut's fall across one voxel and its highest falls short by as much, under a hip or valley too; whether that shows through a roof's thinnest pieces is unseen in game.
+- Cut one way only, a post two voxels across stood a voxel over a hip's cut at one corner, read at its middle across, which is why an element the cut falls across both ways is cut into columns.
+- A cut element draws faces per voxel along its fall, and per voxel both ways under a hip or valley: a plank wall's 42 quads become 51 across a slope or 251 along it, and 201 or 297 under a hip or valley, by which way it runs.
+- Collision's eight strips are still read at a box's middle across it (`ClipBoxes`), so under a hip or valley a thick box collides a little over or under the drawn cut.
+- The staircase is checked by unit tests that redraw the mesh as the SSBO path does and compare each face with the mesh the tesselator laid out, and that hold every level face of a wall, corner and post within half a voxel's fall of the cut at its corners; the SSBO path itself has not been run, since the playtest machine is a Mac and never takes it.
 - The reporter on #198 is the first SSBO-path check in game.

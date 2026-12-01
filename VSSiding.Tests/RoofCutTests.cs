@@ -291,15 +291,14 @@ public class RoofCutTests
 
     private static readonly string[] PlankWall = ["framing-top", "framing-bottom", "framing-left", "framing-right", "infill", "front-boards", "back-hboards"];
 
-    // wall.json turned to side and cut, laid out by the game's own tesselator.
-    private static MeshData StaircaseWall(string side, HalfSpace[][] cells)
+    // A wall shape turned to side and cut, laid out by the game's own tesselator through the mod's own call, with the given
+    // elements, or every element the shape has: each post, frame and fill over one another, as no wall draws them, but each cut.
+    private static MeshData StaircaseWall(string shapeName, string side, HalfSpace[][] cells, string[]? elements = null)
     {
         var shape = JsonConvert.DeserializeObject<Shape>(File.ReadAllText(Path.Combine(MaterialTextureOpacityTests.GetAssemblyMetadata("RepoRoot"),
-            "VSSiding", "assets", "vssiding", "shapes", "block", "wall", "wall.json")))!;
-        var rotation = new Vec3f(0, SidingWallEntity.RotationYDeg(side), 0);
-        new ShapeTesselator(null!, null!, null!, null!).TesselateShape("test", RoofCut.Staircase(shape, PlankWall, rotation, cells),
-            out MeshData mesh, new OneTexture(), rotation, 0, 0, 0, null, PlankWall);
-        return mesh;
+            "VSSiding", "assets", "vssiding", "shapes", "block", "wall", shapeName + ".json")))!;
+        return SidingWallEntity.Tesselate(new ShapeTesselator(null!, null!, null!, null!), shape, new OneTexture(),
+            new Vec3f(0, SidingWallEntity.RotationYDeg(side), 0), elements ?? [.. shape.Elements.Select(element => element.Name).Distinct()], cells);
     }
 
     private static (float X, float Y, float Z, float U, float V) VertexOf(MeshData mesh, int i)
@@ -356,39 +355,51 @@ public class RoofCutTests
         _ => Cells(InnerCorner, "north"),
     };
 
-    // A wall along the slope (a gable end), across it (an eave) and under a corner's two slopes, turned each way.
+    // A wall along the slope (a gable end), across it (an eave) and under a corner's two slopes, turned each way, and a corner and
+    // a post under a corner's. NoLevelFaceOfAStaircaseCutWallStandsOverTheCut checks that the cut is made at all.
     [Theory]
-    [InlineData("west", "gable")]
-    [InlineData("east", "gable")]
-    [InlineData("north", "gable")]
-    [InlineData("north", "eave")]
-    [InlineData("south", "eave")]
-    [InlineData("west", "hip")]
-    [InlineData("west", "valley")]
-    public void EveryFaceOfAStaircaseCutWallSurvivesTheSsboPacking(string side, string roof)
+    [InlineData("wall", "west", "gable")]
+    [InlineData("wall", "east", "gable")]
+    [InlineData("wall", "north", "gable")]
+    [InlineData("wall", "north", "eave")]
+    [InlineData("wall", "south", "eave")]
+    [InlineData("wall", "west", "hip")]
+    [InlineData("wall", "west", "valley")]
+    [InlineData("cornerout", "north", "hip")]
+    [InlineData("cornerin", "east", "valley")]
+    public void EveryFaceOfAStaircaseCutWallSurvivesTheSsboPacking(string shapeName, string side, string roof)
     {
-        var mesh = StaircaseWall(side, Cut(roof));
+        var mesh = StaircaseWall(shapeName, side, Cut(roof), shapeName == "wall" ? PlankWall : null);
         var quads = Enumerable.Range(0, mesh.VerticesCount / 4).ToArray();
 
         Assert.Equal(quads.SelectMany(quad => Enumerable.Range(quad * 4, 4).Select(i => VertexOf(mesh, i))), quads.SelectMany(quad => AsSsboDraws(mesh, quad)), new Close());
     }
 
-    // Every level face lies under the cut at its middle: a staircase turned the wrong way, or not cut, would stand over it.
+    // Every level face lies under the cut at its middle, and at each corner stands over it by no more than half a voxel's fall
+    // (these slopes rise a voxel a voxel): a staircase turned the wrong way or not cut, or a post under a hip cut one way only and
+    // read at its middle across, would stand over it.
     [Theory]
-    [InlineData("west", "gable")]
-    [InlineData("north", "gable")]
-    [InlineData("north", "eave")]
-    [InlineData("south", "eave")]
-    [InlineData("east", "hip")]
-    [InlineData("south", "valley")]
-    public void NoLevelFaceOfAStaircaseCutWallStandsOverTheCut(string side, string roof)
+    [InlineData("wall", "west", "gable")]
+    [InlineData("wall", "north", "gable")]
+    [InlineData("wall", "north", "eave")]
+    [InlineData("wall", "south", "eave")]
+    [InlineData("wall", "east", "hip")]
+    [InlineData("wall", "south", "valley")]
+    [InlineData("cornerout", "north", "hip")]
+    [InlineData("cornerout", "east", "hip")]
+    [InlineData("cornerout", "west", "valley")]
+    [InlineData("cornerin", "south", "hip")]
+    [InlineData("cornerin", "north", "valley")]
+    public void NoLevelFaceOfAStaircaseCutWallStandsOverTheCut(string shapeName, string side, string roof)
     {
         var cells = Cut(roof);
-        var mesh = StaircaseWall(side, cells);
+        var mesh = StaircaseWall(shapeName, side, cells);
 
         var over = Enumerable.Range(0, mesh.VerticesCount / 4).Select(quad => Enumerable.Range(quad * 4, 4).Select(i => VertexOf(mesh, i)).ToArray())
             .Where(corners => corners.All(corner => Math.Abs(corner.Y - corners[0].Y) < 1e-5))
-            .Where(corners => corners[0].Y > RoofCut.Height(cells, corners.Average(c => c.X), corners.Average(c => c.Z)) + 1e-4);
+            .Where(corners => corners[0].Y > RoofCut.Height(cells, corners.Average(c => c.X), corners.Average(c => c.Z)) + 1e-4
+                || corners.Any(corner => corner.Y > RoofCut.Height(cells, corner.X, corner.Z) + 1 / 32.0 + 1e-4))
+            .Select(corners => string.Join(" ", corners.Select(c => FormattableString.Invariant($"({c.X * 16:0.##},{c.Y * 16:0.##},{c.Z * 16:0.##})"))));
         Assert.Empty(over);
     }
 

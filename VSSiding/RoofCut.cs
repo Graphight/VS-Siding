@@ -207,9 +207,9 @@ internal static class RoofCut
         => string.Join("/", cells.Select(cell => string.Join(";", cell.Select(half
             => string.Create(CultureInfo.InvariantCulture, $"{half.Nx:R},{half.Ny:R},{half.Nz:R},{half.D:R}")))));
 
-    // A copy of the shape in which each selected element the cut crosses is one-voxel strips along the way the cut falls further
-    // across it, as ClipBoxes picks, each as high as the cut at its middle, so the tesselator draws the cut as a staircase of
-    // rectangles with their own uvs. With SSBOs on, the chunk shader rebuilds every quad's fourth corner from the other three and
+    // A copy of the shape in which each selected element the cut crosses is cut at every voxel along each way the cut falls across
+    // it (StairsOf), each piece as high as the cut at its middle, so the tesselator draws the cut as a staircase of rectangles with
+    // their own uvs. With SSBOs on, the chunk shader rebuilds every quad's fourth corner from the other three and
     // its uvs from two corners, so it draws any face that is no rectangle as a parallelogram (decision 0107). A strip wholly over
     // the cut is dropped, an element wholly under it kept, and the cached shape is never written. A turned element, a diagonal's,
     // is kept whole: a diagonal hosts nothing.
@@ -244,37 +244,71 @@ internal static class RoofCut
         };
     }
 
-    // The element's strips, in voxels. A cut strip's top and the riser at each end facing a lower neighbour are open to view, so a
-    // face the element leaves out there, one another element covered before the cut, is filled in (Filled). Between two strips
-    // of the element only the taller one's riser is drawn, so a glazed pane shows no seam where its strips meet.
+    // The element's columns, in voxels: cut at every voxel along each way the cut falls across it, so strips under a slope and
+    // columns under a hip or valley where it falls both ways, each as high as the cut at its middle. A column's cut top and each
+    // side facing a lower neighbour or the element's own end are open to view, so a face the element leaves out there, one another
+    // element covered before the cut, is filled in (Filled). Between two columns of the element only the taller one's side is
+    // drawn, so a glazed pane shows no seam where they meet.
     private static IEnumerable<ShapeElement> StairsOf(ShapeElement element, System.Func<double, double, double, double> heightAt)
     {
         double[] from = element.From!, to = element.To!;
         double middleY = (from[1] + to[1]) / 2;
-        double[] byX = VoxelBounds(from[0], to[0]), byZ = VoxelBounds(from[2], to[2]);
-        double[] topsX = Middles(byX).Select(x => Math.Min(to[1], heightAt(x, middleY, (from[2] + to[2]) / 2))).ToArray();
-        double[] topsZ = Middles(byZ).Select(z => Math.Min(to[1], heightAt((from[0] + to[0]) / 2, middleY, z))).ToArray();
-        bool alongX = topsX.Max() - topsX.Min() > topsZ.Max() - topsZ.Min();
-        var (bounds, tops, axis) = alongX ? (byX, topsX, 0) : (byZ, topsZ, 2);
-        if (tops.All(top => top >= to[1] - Epsilon)) return [element];
-
-        int up = BlockFacing.UP.Index;
-        var (lowEnd, highEnd) = alongX ? (BlockFacing.WEST.Index, BlockFacing.EAST.Index) : (BlockFacing.NORTH.Index, BlockFacing.SOUTH.Index);
-        ShapeElement filled = Filled(element, up, lowEnd, highEnd);
-        var strips = new List<ShapeElement>(tops.Length);
-        for (int k = 0; k < tops.Length; k++)
+        double[] voxelsX = VoxelBounds(from[0], to[0]), voxelsZ = VoxelBounds(from[2], to[2]);
+        double[,] heights = Tops(voxelsX, voxelsZ);
+        bool alongX = false, alongZ = false;
+        for (int i = 0; i < heights.GetLength(0); i++)
         {
-            if (tops[k] <= from[1] + Epsilon) continue;
-            double[] lo = [.. from], hi = [.. to];
-            (lo[axis], hi[axis], hi[1]) = (bounds[k], bounds[k + 1], tops[k]);
-            ShapeElement strip = SubBox(filled, lo, hi);
-            if (tops[k] >= to[1] - Epsilon && element.FacesResolved?[up] == null) strip.FacesResolved![up] = null!;
-            if (k > 0 && Math.Max(from[1], tops[k - 1]) >= tops[k] - Epsilon) strip.FacesResolved![lowEnd] = null!;
-            if (k < tops.Length - 1 && Math.Max(from[1], tops[k + 1]) >= tops[k] - Epsilon) strip.FacesResolved![highEnd] = null!;
-            strips.Add(strip);
+            for (int j = 0; j < heights.GetLength(1); j++)
+            {
+                alongX |= Math.Abs(heights[i, j] - heights[0, j]) > Epsilon;
+                alongZ |= Math.Abs(heights[i, j] - heights[i, 0]) > Epsilon;
+            }
         }
 
-        return strips;
+        double[] byX = alongX ? voxelsX : [from[0], to[0]], byZ = alongZ ? voxelsZ : [from[2], to[2]];
+        double[,] tops = Tops(byX, byZ);
+        if (tops.Cast<double>().All(top => top >= to[1] - Epsilon)) return [element];
+
+        int up = BlockFacing.UP.Index, west = BlockFacing.WEST.Index, east = BlockFacing.EAST.Index;
+        int north = BlockFacing.NORTH.Index, south = BlockFacing.SOUTH.Index;
+        var fill = new List<int> { up };
+        if (alongX) fill.AddRange([west, east]);
+        if (alongZ) fill.AddRange([north, south]);
+        ShapeElement filled = Filled(element, [.. fill]);
+        int countX = byX.Length - 1, countZ = byZ.Length - 1;
+        double Neighbour(int i, int j) => i < 0 || i >= countX || j < 0 || j >= countZ ? double.NegativeInfinity : Math.Max(from[1], tops[i, j]);
+
+        var columns = new List<ShapeElement>(tops.Length);
+        for (int i = 0; i < countX; i++)
+        {
+            for (int j = 0; j < countZ; j++)
+            {
+                double top = tops[i, j];
+                if (top <= from[1] + Epsilon) continue;
+                ShapeElement column = SubBox(filled, [byX[i], from[1], byZ[j]], [byX[i + 1], top, byZ[j + 1]]);
+                ShapeElementFace[] faces = column.FacesResolved!;
+                if (top >= to[1] - Epsilon && element.FacesResolved?[up] == null) faces[up] = null!;
+                if (Neighbour(i - 1, j) >= top - Epsilon) faces[west] = null!;
+                if (Neighbour(i + 1, j) >= top - Epsilon) faces[east] = null!;
+                if (Neighbour(i, j - 1) >= top - Epsilon) faces[north] = null!;
+                if (Neighbour(i, j + 1) >= top - Epsilon) faces[south] = null!;
+                columns.Add(column);
+            }
+        }
+
+        return columns;
+
+        // The cut's height over each column's middle, at the element's middle height, held to its top.
+        double[,] Tops(double[] xs, double[] zs)
+        {
+            var result = new double[xs.Length - 1, zs.Length - 1];
+            for (int i = 0; i < xs.Length - 1; i++)
+            {
+                for (int j = 0; j < zs.Length - 1; j++) result[i, j] = Math.Min(to[1], heightAt((xs[i] + xs[i + 1]) / 2, middleY, (zs[j] + zs[j + 1]) / 2));
+            }
+
+            return result;
+        }
     }
 
     // The element with each named face it leaves out filled in from its opposite face's texture, or its up face's, or any it has,
@@ -311,8 +345,6 @@ internal static class RoofCut
         bounds.Add(hi);
         return [.. bounds];
     }
-
-    private static IEnumerable<double> Middles(double[] bounds) => bounds.Zip(bounds.Skip(1), (a, b) => (a + b) / 2);
 
     // Whether the box runs the cell's whole width along facing's axis.
     private static bool Spans(Cuboidf box, BlockFacing facing)
