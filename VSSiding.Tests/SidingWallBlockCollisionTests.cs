@@ -624,4 +624,21 @@ public class SidingWallBlockCollisionTests
         cells[pos.AddCopy(leftEnd.Points)] = Cell("glass");
         Assert.False(wall.NeighbourJoins(accessor, pos, "louvres").left);
     }
+
+    // A bare frame, hosted or not, selects on its whole panel, so a click lands on it rather than passing between its members,
+    // and still collides on its posts and plate alone (#198).
+    [Fact]
+    public void ABareFrameSelectsOnItsWholePanelAndCollidesOnItsMembers()
+    {
+        var block = new SidingWallBlock { Attributes = new JsonObject(JToken.Parse("""{ "Infills": {} }""")) };
+        block.VariantStrict["layout"] = "wall";
+        block.VariantStrict["side"] = "west";
+        var entity = new SidingWallEntity { Framing = "oak" };
+        var pos = new BlockPos(10, 60, 10, 0);
+        var accessor = DispatchProxy.Create<IBlockAccessor, CellsAccessor>();
+        ((CellsAccessor)(object)accessor).Cells = new() { [pos] = (block, entity) };
+
+        Assert.Same(FullBoxes, block.PanelSelectionBoxes(entity, FullBoxes));
+        Assert.Same(SidingWallBlock.ComputeCollisionBoxes("wall", "west", "oak", null, false, FullBoxes), block.PanelCollisionBoxes(accessor, pos, entity, FullBoxes));
+    }
 }

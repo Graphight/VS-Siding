@@ -235,8 +235,7 @@ public class SidingWallBlock : Block
     {
         var boxes = base.GetSelectionBoxes(blockAccessor, pos);
         var entity = blockAccessor.GetBlockEntity<SidingWallEntity>(pos);
-        var own = entity == null ? boxes : AddOpenPartBoxes(
-            boxes, Variant["layout"], Variant["side"], entity.Deck, entity.Step == null ? null : entity.StepOrientation, entity.OuterDeck);
+        var own = entity == null ? boxes : PanelSelectionBoxes(entity, boxes);
         return SidingFloorBlock.WithHangerBelow(blockAccessor, pos, own);
     }
 
@@ -269,6 +268,11 @@ public class SidingWallBlock : Block
 
         return AddOpenPartBoxes(boxes, Variant["layout"], Variant["side"], entity.Deck, entity.Step == null ? null : entity.StepOrientation, entity.OuterDeck);
     }
+
+    // The selection twin of PanelCollisionBoxes: a bare frame selects on its whole panel, so a click on it does not pass through
+    // between its members, hosted or not (#198).
+    internal Cuboidf[] PanelSelectionBoxes(SidingWallEntity entity, Cuboidf[] fullBoxes)
+        => AddOpenPartBoxes(fullBoxes, Variant["layout"], Variant["side"], entity.Deck, entity.Step == null ? null : entity.StepOrientation, entity.OuterDeck);
 
     // Which neighbours this cell shares a member with, i.e. draws no plate or post against. For a
     // diagonal, left and right say which ends the next cell carries the run on from (decision 0066).
