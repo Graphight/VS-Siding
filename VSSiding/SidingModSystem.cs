@@ -1015,8 +1015,9 @@ public class SidingModSystem : ModSystem
     // Inventorys' fillers carry; null for every other block.
     internal static PropertyInfo?[]? MainPosByBlock;
 
-    // A RotateablePlaceable block (a cabinet) and a shape-material block (an antler mount, a scroll rack)
-    // turn their boxes by their block entity's MeshAngleY, so their default boxes don't say which face meets the wall; each takes its largest shift on every face,
+    // A RotateablePlaceable block (a cabinet) and a shape-material block (an antler mount, a scroll
+    // rack), each turning its boxes by its block entity's angle, have default boxes that don't say
+    // which face meets the wall; each takes its largest shift on every face,
     // right unless its front is the side against the wall. A trapdoor is squashed to the open part instead, and a roof spans
     // the whole cell over the wall.
     internal static double[] FaceShifts(Block block)
