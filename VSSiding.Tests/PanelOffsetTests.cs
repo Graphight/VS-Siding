@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using Vintagestory.API.Common;
 using Vintagestory.API.Datastructures;
@@ -57,6 +59,18 @@ public class PanelOffsetTests
 
         Assert.Equal(new[] { 0.25, 0.25, 0.0, 0.25 }, SidingModSystem.FaceShifts(fixedCabinet));
         Assert.Equal(new[] { 0.25, 0.25, 0.25, 0.25 }, SidingModSystem.FaceShifts(turningCabinet));
+    }
+
+    // An antler mount's one box hugs north, but its block entity turns it to whichever wall it hangs on (#202).
+    [Fact]
+    public void AShapeMaterialBlockTakesItsLargestShiftOnEveryFace()
+    {
+        var mountBoxes = new[] { new Cuboidf(0.15f, 0.15f, 0, 0.85f, 0.85f, 0.0625f) };
+        var mount = new BlockAntlerMount { SelectionBoxes = mountBoxes };
+        var plain = new Block { SelectionBoxes = mountBoxes };
+
+        Assert.Equal(new[] { 0.25, 0.25, 0.25, 0.25 }, SidingModSystem.FaceShifts(mount).Select(s => Math.Round(s, 4)));
+        Assert.Equal(new[] { 0.25, 0.1, 0.0, 0.1 }, SidingModSystem.FaceShifts(plain).Select(s => Math.Round(s, 4)));
     }
 
     private static Block Trapdoor()
