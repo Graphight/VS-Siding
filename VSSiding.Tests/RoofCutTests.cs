@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
+using Newtonsoft.Json.Linq;
 using Vintagestory.API.MathTools;
 using Xunit;
 
@@ -356,5 +358,38 @@ public class RoofCutTests
 
         Assert.Equal((0, 0, 0, 0, 0, 0, 0.0),
             Summary(RoofCut.Caps(shape, ["sill", "plate"], new Vec3f(), new OneTexture(), Cells(ThatchedOneByOne, "north"))));
+    }
+    // Each wall.json element cut to a box smaller on every axis, by a different share at each end, so a uv axis laid the wrong way
+    // or a turn misread moves the sampled texels.
+    [Fact]
+    public void ASubBoxSamplesTheTexelsTheGeneratorsClipDoes()
+    {
+        static (double X, double Y, double Z) Lerp((double X, double Y, double Z) from, (double X, double Y, double Z) to, double x, double y, double z)
+            => (from.X + (to.X - from.X) * x, from.Y + (to.Y - from.Y) * y, from.Z + (to.Z - from.Z) * z);
+        static double[] Numbers(JToken token) => token.Select(n => Math.Round((double)n!, 3)).ToArray();
+
+        var expected = new List<string>();
+        var actual = new List<string>();
+        foreach (var source in WallShapeGen.WallShape)
+        {
+            var clipped = source with
+            {
+                From = Lerp(source.From, source.To, 0.2, 0.1, 0.3), To = Lerp(source.From, source.To, 0.7, 0.5, 0.9), ClippedFrom = source,
+            };
+            var emitted = WallShapeGen.EmitElement(clipped, [clipped]);
+            foreach (var face in (JObject)emitted["faces"]!)
+                expected.Add($"{source.Name} {face.Key} {string.Join(",", Numbers(face.Value!["uv"]!))} {(double?)face.Value["rotation"] ?? 0}");
+
+            var whole = WallShapeGen.EmitElement(source, [source]).ToObject<ShapeElement>()!;
+            whole.TrimTextureNamesAndResolveFaces();
+            var cut = RoofCut.SubBox(whole, emitted["from"]!.ToObject<double[]>()!, emitted["to"]!.ToObject<double[]>()!);
+            for (int i = 0; i < 6; i++)
+            {
+                if (cut.FacesResolved![i] is { } face)
+                    actual.Add($"{source.Name} {BlockFacing.ALLFACES[i].Code} {string.Join(",", face.Uv.Select(n => Math.Round(n, 3)))} {face.Rotation}");
+            }
+        }
+
+        Assert.Equal(expected.Order(), actual.Order());
     }
 }

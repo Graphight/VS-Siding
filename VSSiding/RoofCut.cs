@@ -397,6 +397,67 @@ internal static class RoofCut
         return risesPositive ? ((u1, box.Y1), (u2, box.Y2)) : ((u2, box.Y1), (u1, box.Y2));
     }
 
+    // The part of element inside the box from..to, a sub-box of it in shape voxels, each face sampling the texels the whole face
+    // drew there, in proportion to its uv rect, so a face cut into strips reads as the uncut one. Ported from WallShapeGen.ClippedUv;
+    // the element carries no children or rotation of its own.
+    internal static ShapeElement SubBox(ShapeElement element, double[] from, double[] to)
+    {
+        var cut = element.Clone();
+        cut.From = from;
+        cut.To = to;
+        cut.FacesResolved = new ShapeElementFace[6];
+        for (int i = 0; i < 6; i++)
+        {
+            if (element.FacesResolved?[i] is not { } whole) continue;
+            var (uAxis, uSign, vAxis, vSign) = UvLayout(BlockFacing.ALLFACES[i].Code, whole.Rotation);
+            var (u0, u1) = Sub(whole.Uv[0], whole.Uv[2], uAxis, uSign);
+            var (v0, v1) = Sub(whole.Uv[1], whole.Uv[3], vAxis, vSign);
+            cut.FacesResolved[i] = new ShapeElementFace
+            {
+                Texture = whole.Texture, Uv = [u0, v0, u1, v1], Rotation = whole.Rotation, ReflectiveMode = whole.ReflectiveMode,
+                WindMode = whole.WindMode, WindData = whole.WindData, Glow = whole.Glow, Enabled = whole.Enabled,
+            };
+        }
+
+        return cut;
+
+        (float, float) Sub(float s0, float s1, int axis, int sign)
+        {
+            double length = element.To![axis] - element.From![axis];
+            if (length == 0) return (s0, s1);
+            double perVoxel = (s1 - s0) / length;
+            float a = (float)((from[axis] - element.From[axis]) * perVoxel), b = (float)((to[axis] - element.From[axis]) * perVoxel);
+            return sign > 0 ? (s0 + a, s0 + b) : (s1 - b, s1 - a);
+        }
+    }
+
+    // How the game lays a face's uv rect over the face (ModelCubeUtilExt.AddFace): the axis u and v run along, 0 to 2 for x to z,
+    // and whether they grow with it. A quarter turn, 90 on up and down and 270 on a side, lays the rect across; any other turn adds
+    // a half turn to that, which runs both axes against the face's own. Ported from WallShapeGen.UvLayout.
+    private static (int UAxis, int USign, int VAxis, int VSign) UvLayout(string face, float rotation)
+    {
+        int turn = ((int)Math.Round(rotation / 90) % 4 + 4) % 4;
+        bool across = turn % 2 == 1;
+        var layout = (face, across) switch
+        {
+            ("east", true) => (1, 1, 2, -1),
+            ("west", true) => (1, 1, 2, 1),
+            ("north", true) => (1, 1, 0, -1),
+            ("south", true) => (1, 1, 0, 1),
+            ("north", _) => (0, -1, 1, -1),
+            ("east", _) => (2, -1, 1, -1),
+            ("south", _) => (0, 1, 1, -1),
+            ("west", _) => (2, 1, 1, -1),
+            ("up", false) => (0, 1, 2, 1),
+            ("up", true) => (2, 1, 0, -1),
+            ("down", false) => (0, -1, 2, 1),
+            ("down", true) => (2, 1, 0, 1),
+            _ => throw new ArgumentException(face),
+        };
+        bool halfTurn = across ? turn != (face is "up" or "down" ? 1 : 3) : turn == 2;
+        return halfTurn ? (layout.Item1, -layout.Item2, layout.Item3, -layout.Item4) : layout;
+    }
+
     // Two cuts built from the same boxes are equal arrays, not the same one.
     private sealed class ByValue : IEqualityComparer<HalfSpace[][]>
     {
