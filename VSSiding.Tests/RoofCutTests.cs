@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Vintagestory.API.MathTools;
+using Vintagestory.Client.NoObf;
 using Xunit;
 
 namespace VSSiding.Tests;
@@ -162,16 +165,6 @@ public class RoofCutTests
         Assert.Equal(expected, RoofCut.ClipBoxes([Voxels(0, 0, 0, 4, 16, 16), Voxels(4, 0, 0, 16, 16, 4)], Cells(InnerCorner, "north")));
     }
 
-    // Each half of a valley's cube is capped on its own slope, a right triangle of half the slope's area, and nothing on the split.
-    [Fact]
-    public void AValleyCapsEachSlopeOnItsOwnSideOfTheSplit()
-    {
-        var caps = RoofCut.Caps(OneElementShape(("framing", [0, 0, 0], [16, 16, 16])), ["framing"], new Vec3f(), new OneTexture(),
-            Cells(InnerCorner, "north"));
-
-        Assert.Equal((2, 12, 2, 2, 2, 2, Math.Round(Math.Sqrt(2), 4)), Summary(caps));
-    }
-
     // A wall claiming its west face, run along a slope rising north: a gable end.
     [Fact]
     public void AGableWallIsCutIntoStripsAsHighAsTheSlopeAtTheirMiddles()
@@ -240,125 +233,174 @@ public class RoofCutTests
             RoofCut.Holds(cells, BlockFacing.EAST, null)));
     }
 
-    private static readonly TextureAtlasPosition Texture = new() { atlasTextureId = 7, x1 = 0, y1 = 0, x2 = 0.5f, y2 = 0.5f };
+    private const string RisingEast = "(0,0,0)-(8,8,16) (8,8,0)-(16,16,16)";
 
-    // The atlas uvs of a whole 16-texel face of Texture, as the tesselator works them out.
-    private static readonly (Vec2f origin, Vec2f span) WholeTexture = (new Vec2f(0, 0.5f), new Vec2f(0.5f, -0.5f));
-
-    // A unit cube's six faces as the tesselator lays out a full-block element's.
-    private static MeshData Cube()
+    // Every face of a box but the ones named left out, each uv its own voxels.
+    private static ShapeElement Element(string name, double[] from, double[] to, params string[] leftOut)
     {
-        var mesh = new MeshData(24, 36).WithColorMaps().WithRenderpasses();
-        foreach (var facing in BlockFacing.ALLFACES)
-        {
-            ModelCubeUtilExt.AddFace(mesh, facing, new Vec3f(0.5f, 0.5f, 0.5f), new Vec3f(1, 1, 1), WholeTexture.origin, WholeTexture.span,
-                Texture.atlasTextureId, -1, ModelCubeUtilExt.EnumShadeMode.On, [0, 0, 0, 0]);
-        }
-
-        return mesh;
+        var element = new ShapeElement { Name = name, From = from, To = to };
+        foreach (var facing in BlockFacing.ALLFACES.Where(facing => !leftOut.Contains(facing.Code)))
+            element.FacesResolved![facing.Index] = new ShapeElementFace { Texture = name, Uv = [0, 0, 1, 1] };
+        return element;
     }
 
-    // Quads, then indices, then each per-quad array's count, then the area the triangles cover, in square blocks.
-    private static (int, int, int, int, int, int, double) Summary(MeshData mesh)
+    private static Shape ShapeOf(params ShapeElement[] elements) => new() { Elements = elements };
+
+    private static (string, string, string)[] Boxes(Shape shape) => [.. shape.Elements.Select(element
+        => (element.Name ?? "", string.Join(",", element.From!.Select(n => n.ToString(CultureInfo.InvariantCulture))),
+            string.Join(",", element.To!.Select(n => n.ToString(CultureInfo.InvariantCulture)))))];
+
+    // Under y = 1 - z, sixteen voxels falling one a voxel: a post in sixteen strips, a plate over the cut down to the one strip
+    // the cut still reaches, and an element the selection leaves out passed through as it is.
+    [Fact]
+    public void ASelectedElementIsCutIntoOneVoxelStripsAsHighAsTheCutAtTheirMiddles()
     {
-        Vec3d At(int index) => new(mesh.xyz[index * 3], mesh.xyz[index * 3 + 1], mesh.xyz[index * 3 + 2]);
-        double area = Enumerable.Range(0, mesh.IndicesCount / 3).Sum(triangle =>
-        {
-            Vec3d a = At(mesh.Indices[triangle * 3]), b = At(mesh.Indices[triangle * 3 + 1]), c = At(mesh.Indices[triangle * 3 + 2]);
-            return (b - a).Cross(c - a).Length() / 2;
-        });
-        return (mesh.VerticesCount / 4, mesh.IndicesCount, mesh.TextureIndicesCount, mesh.XyzFacesCount, mesh.ColorMapIdsCount, mesh.RenderPassCount,
-            Math.Round(area, 4));
+        var infill = Element("infill", [0, 0, 0], [4, 16, 16]);
+        var shape = ShapeOf(Element("framing", [0, 0, 0], [4, 16, 16]), Element("plate", [0, 15, 0], [4, 16, 16]), infill);
+
+        var cut = RoofCut.Staircase(shape, ["framing", "plate"], new Vec3f(), Cells(ThatchedOneByOne, "north"));
+
+        var expected = Enumerable.Range(0, 16).Select(k => ("framing", $"0,0,{k}", FormattableString.Invariant($"4,{15.5 - k},{k + 1}")))
+            .Append(("plate", "0,15,0", "4,15.5,1")).Append(("infill", "0,0,0", "4,16,16"));
+        Assert.Equal(expected, Boxes(cut));
+        Assert.Same(infill, cut.Elements[^1]);
     }
 
-    private static Shape OneElementShape(params (string name, double[] from, double[] to)[] elements) => new()
+    // A finish's board, drawn on its two broad faces only. Each strip's cut top is filled in, and the riser at its downhill end,
+    // where the next strip is lower, but no face where it meets the higher strip uphill, except at the board's own end.
+    [Fact]
+    public void AStripsCutTopAndRiserAreFilledInWhereTheElementLeftThemOut()
     {
-        Elements = elements.Select(element =>
-        {
-            var shaped = new ShapeElement { Name = element.name, From = element.from, To = element.to };
-            shaped.FacesResolved![BlockFacing.UP.Index] = new ShapeElementFace { Texture = "framing", Uv = [0, 0, 16, 16] };
-            return shaped;
-        }).ToArray(),
-    };
+        var board = Element("front", [0, 0, 0], [1, 16, 16], "north", "south", "up", "down");
+
+        var cut = RoofCut.Staircase(ShapeOf(board), ["front"], new Vec3f(), Cells(ThatchedOneByOne, "north"));
+
+        var expected = Enumerable.Range(0, 16).Select(k => k == 0 ? "north,east,south,west,up" : "east,south,west,up");
+        Assert.Equal(expected, cut.Elements.Select(strip => string.Join(",", BlockFacing.ALLFACES.Where(facing => strip.FacesResolved![facing.Index] != null)
+            .Select(facing => facing.Code))));
+    }
+
+    private static readonly TextureAtlasPosition Texture = new() { atlasTextureId = 7, x1 = 0.25f, y1 = 0.25f, x2 = 0.3125f, y2 = 0.3125f };
 
     private sealed class OneTexture : ITexPositionSource
     {
         public TextureAtlasPosition this[string textureCode] => Texture;
 
-        public Size2i AtlasSize => new(16, 16);
+        public Size2i AtlasSize => new(256, 256);
     }
 
-    // Under y = 1 - z: the north and bottom faces whole, the east and west cut to triangles, the south and top to edges.
-    [Fact]
-    public void ACubeKeepsOnlyItsFacesPartsUnderTheSlope()
+    private static readonly string[] PlankWall = ["framing-top", "framing-bottom", "framing-left", "framing-right", "infill", "front-boards", "back-hboards"];
+
+    // wall.json turned to side and cut, laid out by the game's own tesselator.
+    private static MeshData StaircaseWall(string side, HalfSpace[][] cells)
     {
-        Assert.Equal((4, 24, 4, 4, 4, 4, 3.0), Summary(RoofCut.ClipMesh(Cube(), Cells(ThatchedOneByOne, "north"))));
+        var shape = JsonConvert.DeserializeObject<Shape>(File.ReadAllText(Path.Combine(MaterialTextureOpacityTests.GetAssemblyMetadata("RepoRoot"),
+            "VSSiding", "assets", "vssiding", "shapes", "block", "wall", "wall.json")))!;
+        var rotation = new Vec3f(0, SidingWallEntity.RotationYDeg(side), 0);
+        new ShapeTesselator(null!, null!, null!, null!).TesselateShape("test", RoofCut.Staircase(shape, PlankWall, rotation, cells),
+            out MeshData mesh, new OneTexture(), rotation, 0, 0, 0, null, PlankWall);
+        return mesh;
     }
 
-    // Under a valley, y = max(x, 1 - z): the bottom whole in two halves, one either side of the split, the north and east faces
-    // whole, the west and south cut to triangles, the top to edges.
-    [Fact]
-    public void ACubeUnderAValleyKeepsWhatLiesUnderEitherSlope()
+    private static (float X, float Y, float Z, float U, float V) VertexOf(MeshData mesh, int i)
+        => (mesh.xyz[i * 3], mesh.xyz[i * 3 + 1], mesh.xyz[i * 3 + 2], mesh.Uv[i * 2], mesh.Uv[i * 2 + 1]);
+
+    // The quad's corners as the chunk shader draws them with SSBOs on. ClientPlatformWindows.UpdateSSBOMesh packs corner 0, half
+    // its edges to corners 1 and 3, and the uv rectangle from corner 0 to corner 2 with a turn bit (FaceData's constructor);
+    // chunkopaque.vsh puts corner 2 at corner 1 + corner 3 - corner 0, and UnpackUv in vertexflagbits.ash lays the rectangle over
+    // the corners. Subpixel padding is left out.
+    private static (float X, float Y, float Z, float U, float V)[] AsSsboDraws(MeshData mesh, int quad)
     {
-        Assert.Equal((6, 36, 6, 6, 6, 6, 4.0), Summary(RoofCut.ClipMesh(Cube(), Cells(InnerCorner, "north"))));
+        int i = quad * 4;
+        float[] xyz = mesh.xyz, uv = mesh.Uv;
+        float u1 = uv[i * 2], v1 = uv[i * 2 + 1], vOf1 = uv[i * 2 + 3], u2 = uv[i * 2 + 4], v2 = uv[i * 2 + 5];
+        if (u1 < -1.5E-05f || u1 > 1.000015f || v1 < -1.5E-05f || v1 > 1.000015f) (u1, v1) = (0, 0);
+        if (u2 < -1.5E-05f || u2 > 1.000015f || v2 < -1.5E-05f || v2 > 1.000015f) (u2, v2) = (0, 0);
+        bool rotateUv = v1 == vOf1 && u2 == uv[i * 2 + 2];
+
+        int o = i * 3;
+        var origin = new Vec3f(xyz[o], xyz[o + 1], xyz[o + 2]);
+        var a = new Vec3f((xyz[o + 3] - origin.X) / 2f, (xyz[o + 4] - origin.Y) / 2f, (xyz[o + 5] - origin.Z) / 2f);
+        var b = new Vec3f((xyz[o + 9] - origin.X) / 2f, (xyz[o + 10] - origin.Y) / 2f, (xyz[o + 11] - origin.Z) / 2f);
+        int packedUv = (int)(u1 * 32768f + 0.5f) + ((int)(v1 * 32768f + 0.5f) << 16);
+        float du = u2 - u1, dv = v2 - v1;
+        if (du < 0f) du++;
+        if (dv < 0f) dv++;
+        int uvSize = (int)(du * 32768f + 0.5f) + ((int)(dv * 32768f + 0.5f) << 16) + (rotateUv ? 32768 : 0);
+
+        int turn = (uvSize & 0x8000) >> 15;
+        return [.. Enumerable.Range(0, 4).Select(vIndex =>
+        {
+            int alongA = (vIndex + 1) & 2, alongB = vIndex & 2;
+            float u = ((uvSize & 0x7FFF) - ((uvSize & 0x4000) << 1) - 0.00000001f) * ((vIndex + turn) % 4 / 2);
+            float v = (((uvSize >> 16) & 0x7FFF) - ((uvSize & 0x40000000) >> 15) - 0.00000001f) * (((vIndex + 1 - turn) & 3) / 2);
+            return (origin.X + alongA * a.X + alongB * b.X, origin.Y + alongA * a.Y + alongB * b.Y, origin.Z + alongA * a.Z + alongB * b.Z,
+                ((packedUv & 0xFFFF) + u) / 32768f, (((packedUv >> 16) & 0xFFFF) + v) / 32768f);
+        })];
     }
 
-    // Under y = (1 - z) / 3 the north face's sides cross a third of the way up, so its cut corners and their uvs are a third of
-    // the way along those sides.
-    [Fact]
-    public void AFaceCrossedOffCentreHasItsCutCornersWhereTheSlopeCrosses()
+    // A sixteenth of a texel on this atlas: the packing rounds uvs to 1/32768.
+    private sealed class Close : IEqualityComparer<(float X, float Y, float Z, float U, float V)>
     {
-        var clipped = RoofCut.ClipMesh(Cube(), [[new HalfSpace(0, 1, 1.0 / 3, 1.0 / 3)]]);
+        public bool Equals((float X, float Y, float Z, float U, float V) a, (float X, float Y, float Z, float U, float V) b)
+            => new[] { a.X - b.X, a.Y - b.Y, a.Z - b.Z, a.U - b.U, a.V - b.V }.All(d => Math.Abs(d) < 2.5e-4f);
 
-        Assert.Equal([(0, 0, 0, 0.5, 0.5), (0, 0.3333, 0, 0.5, 0.3333), (1, 0.3333, 0, 0, 0.3333), (1, 0, 0, 0, 0.5)],
-            Corners(clipped, 0).Select(c => (Math.Round(c.x, 4), Math.Round(c.y, 4), Math.Round(c.z, 4), Math.Round(c.u, 4), Math.Round(c.v, 4))));
+        public int GetHashCode((float X, float Y, float Z, float U, float V) corner) => 0;
     }
 
-    // Each corner of a quad with the quad's lighting face and atlas page.
-    private static (float x, float y, float z, float u, float v, byte face, int texture)[] Corners(MeshData mesh, int quad)
-        => [.. Enumerable.Range(quad * 4, 4).Select(i => (mesh.xyz[i * 3], mesh.xyz[i * 3 + 1], mesh.xyz[i * 3 + 2], mesh.Uv[i * 2], mesh.Uv[i * 2 + 1],
-            mesh.XyzFaces[quad], mesh.TextureIds[mesh.TextureIndices[quad]]))];
-
-    // The north face is the cube's first quad and the first one kept.
-    [Fact]
-    public void AFaceWhollyUnderTheSlopeKeepsItsCornersAndQuadData()
+    private static HalfSpace[][] Cut(string roof) => roof switch
     {
-        var cube = Cube();
+        "gable" => Cells(ThatchedOneByOne, "north"),
+        "eave" => Cells(RisingEast, "east"),
+        "hip" => Cells(OuterCorner, "north"),
+        _ => Cells(InnerCorner, "north"),
+    };
 
-        Assert.Equal(Corners(cube, 0), Corners(RoofCut.ClipMesh(cube, Cells(ThatchedOneByOne, "north")), 0));
-    }
-
-    // The cap is the element's up face, corners and uvs, raised onto y = 1 - z: a slope one block wide and root two long.
-    [Fact]
-    public void ACutElementIsClosedByItsUpFaceRaisedOntoTheSlope()
+    // A wall along the slope (a gable end), across it (an eave) and under a corner's two slopes, turned each way.
+    [Theory]
+    [InlineData("west", "gable")]
+    [InlineData("east", "gable")]
+    [InlineData("north", "gable")]
+    [InlineData("north", "eave")]
+    [InlineData("south", "eave")]
+    [InlineData("west", "hip")]
+    [InlineData("west", "valley")]
+    public void EveryFaceOfAStaircaseCutWallSurvivesTheSsboPacking(string side, string roof)
     {
-        var expected = Corners(Cube(), BlockFacing.UP.Index).Select(corner => corner with { y = 1 - corner.z });
+        var mesh = StaircaseWall(side, Cut(roof));
+        var quads = Enumerable.Range(0, mesh.VerticesCount / 4).ToArray();
 
-        var caps = RoofCut.Caps(OneElementShape(("framing", [0, 0, 0], [16, 16, 16])), ["framing"], new Vec3f(), new OneTexture(),
-            Cells(ThatchedOneByOne, "north"));
-
-        Assert.Equal((1, 6, 1, 1, 1, 1, Math.Round(Math.Sqrt(2), 4)), Summary(caps));
-        Assert.Equal(expected, Corners(caps, 0));
+        Assert.Equal(quads.SelectMany(quad => Enumerable.Range(quad * 4, 4).Select(i => VertexOf(mesh, i))), quads.SelectMany(quad => AsSsboDraws(mesh, quad)), new Close());
     }
 
-    [Fact]
-    public void AHalfHeightElementIsCappedOnlyWhereTheSlopeRunsThroughIt()
+    // Every level face lies under the cut at its middle: a staircase turned the wrong way, or not cut, would stand over it.
+    [Theory]
+    [InlineData("west", "gable")]
+    [InlineData("north", "gable")]
+    [InlineData("north", "eave")]
+    [InlineData("south", "eave")]
+    [InlineData("east", "hip")]
+    [InlineData("south", "valley")]
+    public void NoLevelFaceOfAStaircaseCutWallStandsOverTheCut(string side, string roof)
     {
-        var caps = RoofCut.Caps(OneElementShape(("framing", [0, 0, 0], [16, 8, 16])), ["framing"], new Vec3f(), new OneTexture(),
-            Cells(ThatchedOneByOne, "north"));
+        var cells = Cut(roof);
+        var mesh = StaircaseWall(side, cells);
 
-        Assert.Equal((1, 6, 1, 1, 1, 1, Math.Round(Math.Sqrt(2) / 2, 4)), Summary(caps));
+        var over = Enumerable.Range(0, mesh.VerticesCount / 4).Select(quad => Enumerable.Range(quad * 4, 4).Select(i => VertexOf(mesh, i)).ToArray())
+            .Where(corners => corners.All(corner => Math.Abs(corner.Y - corners[0].Y) < 1e-5))
+            .Where(corners => corners[0].Y > RoofCut.Height(cells, corners.Average(c => c.X), corners.Average(c => c.Z)) + 1e-4);
+        Assert.Empty(over);
     }
 
-    // A sill under the slope, a plate over it, and a cube the selection leaves out.
+    // The packing check itself: a trapezoid, as the exact cut drew, comes back a parallelogram.
     [Fact]
-    public void NoCapGoesOnAnElementTheSlopeMissesOrTheSelectionLeavesOut()
+    public void TheSsboPackingRedrawsATrapezoidAsAParallelogram()
     {
-        var shape = OneElementShape(("sill", [0, 0, 0], [16, 8, 8]), ("plate", [0, 15, 8], [16, 16, 16]), ("infill", [0, 0, 0], [16, 16, 16]));
+        var mesh = new MeshData { xyz = [0, 0, 0, 0, 1, 0, 1, 0.5f, 0, 1, 0, 0], Uv = [0, 0, 0, 1, 1, 1, 1, 0] };
 
-        Assert.Equal((0, 0, 0, 0, 0, 0, 0.0),
-            Summary(RoofCut.Caps(shape, ["sill", "plate"], new Vec3f(), new OneTexture(), Cells(ThatchedOneByOne, "north"))));
+        Assert.NotEqual(Enumerable.Range(0, 4).Select(i => VertexOf(mesh, i)), AsSsboDraws(mesh, 0), new Close());
     }
+
     // Each wall.json element cut to a box smaller on every axis, by a different share at each end, so a uv axis laid the wrong way
     // or a turn misread moves the sampled texels.
     [Fact]

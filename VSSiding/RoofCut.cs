@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using Vintagestory.API.Client;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 
@@ -18,31 +17,6 @@ internal readonly record struct HalfSpace(double Nx, double Ny, double Nz, doubl
     // The same half-space in the coordinates of the cell (dx, dy, dz) blocks from this one's.
     internal HalfSpace SeenFrom(int dx, int dy, int dz) => this with { D = D - Nx * dx - Ny * dy - Nz * dz };
 }
-
-// A mesh corner as a cut carries it, its colour packed as MeshData.Rgba lays out one vertex's bytes.
-internal readonly record struct Corner(float X, float Y, float Z, float U, float V, int Rgba, int Flags)
-{
-    internal double Past(HalfSpace half) => half.Nx * X + half.Ny * Y + half.Nz * Z - half.D;
-
-    internal Corner Toward(Corner other, double t, int flags) => new(
-        (float)(X + (other.X - X) * t), (float)(Y + (other.Y - Y) * t), (float)(Z + (other.Z - Z) * t),
-        (float)(U + (other.U - U) * t), (float)(V + (other.V - V) * t), LerpBytes(Rgba, other.Rgba, t), flags);
-
-    private static int LerpBytes(int a, int b, double t)
-    {
-        int lerped = 0;
-        for (int shift = 0; shift < 32; shift += 8)
-        {
-            int from = (a >> shift) & 0xFF, to = (b >> shift) & 0xFF;
-            lerped |= (int)Math.Round(from + (to - from) * t) << shift;
-        }
-
-        return lerped;
-    }
-}
-
-// What the chunk tesselator reads per quad rather than per vertex.
-internal readonly record struct FaceData(int TextureId, byte XyzFace, byte Climate, byte Season, short RenderPass);
 
 // A Roofing roof spans the cell of the wall it hosts, so the wall keeps only the part under the roof's slope. The slope comes
 // from the roof's own boxes, a staircase whose step corners lie on it, and the part kept is a union of convex cells, each the
@@ -233,151 +207,112 @@ internal static class RoofCut
         => string.Join("/", cells.Select(cell => string.Join(";", cell.Select(half
             => string.Create(CultureInfo.InvariantCulture, $"{half.Nx:R},{half.Ny:R},{half.Nz:R},{half.D:R}")))));
 
-    // A new mesh of each quad's part inside the cells. The chunk tesselator reads a mesh four corners and six indices per quad,
-    // so a face's cut part, a convex polygon, goes back in as quads fanned from its first corner, the last repeating a corner
-    // where the polygon's count is odd.
-    internal static MeshData ClipMesh(MeshData mesh, HalfSpace[][] cells)
+    // A copy of the shape in which each selected element the cut crosses is one-voxel strips along the way the cut falls further
+    // across it, as ClipBoxes picks, each as high as the cut at its middle, so the tesselator draws the cut as a staircase of
+    // rectangles with their own uvs. With SSBOs on, the chunk shader rebuilds every quad's fourth corner from the other three and
+    // its uvs from two corners, so it draws any face that is no rectangle as a parallelogram (decision 0107). A strip wholly over
+    // the cut is dropped, an element wholly under it kept, and the cached shape is never written. A turned element, a diagonal's,
+    // is kept whole: a diagonal hosts nothing.
+    internal static Shape Staircase(Shape shape, string[] selectiveElements, Vec3f rotation, HalfSpace[][] cells)
     {
-        var clipped = NewMesh(mesh.VerticesCount);
-        var quad = new Corner[4];
-        for (int face = 0; face < mesh.VerticesCount / 4; face++)
-        {
-            for (int i = 0; i < 4; i++) quad[i] = CornerAt(mesh, face * 4 + i);
-            var data = new FaceData(mesh.TextureIds[mesh.TextureIndices[face]], mesh.XyzFaces[face],
-                mesh.ClimateColorMapIds[face], mesh.SeasonColorMapIds[face], mesh.RenderPassesAndExtraBits[face]);
-            foreach (var cell in cells)
-            {
-                // The cells only touch, so a face wholly in one has nothing in another.
-                if (quad.All(corner => cell.All(half => corner.Past(half) <= Epsilon)))
-                {
-                    Emit(clipped, quad, data);
-                    break;
-                }
+        var selected = selectiveElements.ToHashSet();
+        var matrix = new float[16];
+        Mat4f.RotateXYZ(matrix, rotation.X * GameMath.DEG2RAD, rotation.Y * GameMath.DEG2RAD, rotation.Z * GameMath.DEG2RAD);
+        var center = new Vec3f(0.5f, 0.5f, 0.5f);
+        var point = new float[3];
 
-                Emit(clipped, cell.Aggregate<HalfSpace, IReadOnlyList<Corner>>(quad, Clip), data);
-            }
+        // The cut's height in voxels over a point in the shape's voxels, the point turned as TesselateShape turns the mesh.
+        double HeightAt(double x, double y, double z)
+        {
+            (point[0], point[1], point[2]) = ((float)(x / 16), (float)(y / 16), (float)(z / 16));
+            Mat4f.MulWithVec3_Position_WithOrigin(matrix, point, point, 0, center);
+            return 16 * Height(cells, point[0], point[2]);
         }
 
-        return clipped;
-    }
-
-    // Each selected element's footprint raised onto every roof plane of a cell, where that plane runs through the element's
-    // box: the closed sloped top of the part ClipMesh keeps. It takes the element's up face's texture and uvs, or its first
-    // face's where another element sits on it, as the tesselator would lay them out, turned with the mesh. A turned element,
-    // a diagonal's, gets none: a diagonal hosts nothing.
-    internal static MeshData Caps(Shape shape, string[] selectiveElements, Vec3f rotation, ITexPositionSource texSource, HalfSpace[][] cells)
-    {
-        var caps = NewMesh(16);
-        var selected = selectiveElements.ToHashSet();
+        var elements = new List<ShapeElement>(shape.Elements.Length);
         foreach (var element in shape.Elements)
         {
-            if (!selected.Contains(element.Name ?? "") || element.From is not { } from || element.To is not { } to
-                || element.RotationX != 0 || element.RotationY != 0 || element.RotationZ != 0) continue;
-            if (element.FacesResolved is not { } faces || (faces[BlockFacing.UP.Index] ?? faces.FirstOrDefault(face => face != null)) is not { } top
-                || texSource[top.Texture] is not { } texture) continue;
+            if (!selected.Contains(element.Name ?? "") || element.From is not { Length: 3 } || element.To is not { Length: 3 }
+                || element.RotationX != 0 || element.RotationY != 0 || element.RotationZ != 0) elements.Add(element);
+            else elements.AddRange(StairsOf(element, HeightAt));
+        }
 
-            Corner[] footprint = Footprint(shape, from, to, element, top, texture, rotation);
-            var slab = new[] { new HalfSpace(0, 1, 0, to[1] / 16), new HalfSpace(0, -1, 0, -from[1] / 16) };
-            var data = new FaceData(texture.atlasTextureId, BlockFacing.UP.MeshDataIndex, 0, 0,
-                (short)(element.RenderPass + (element.DisableRandomDrawOffset ? 1024 : 0)));
-            foreach (var cell in cells)
+        return new Shape
+        {
+            Elements = [.. elements], Textures = shape.Textures, TextureWidth = shape.TextureWidth, TextureHeight = shape.TextureHeight,
+            TextureSizes = shape.TextureSizes,
+        };
+    }
+
+    // The element's strips, in voxels. A cut strip's top and the riser at each end facing a lower neighbour are open to view, so a
+    // face the element leaves out there, one another element covered before the cut, is filled in (Filled). Between two strips
+    // of the element only the taller one's riser is drawn, so a glazed pane shows no seam where its strips meet.
+    private static IEnumerable<ShapeElement> StairsOf(ShapeElement element, System.Func<double, double, double, double> heightAt)
+    {
+        double[] from = element.From!, to = element.To!;
+        double middleY = (from[1] + to[1]) / 2;
+        double[] byX = VoxelBounds(from[0], to[0]), byZ = VoxelBounds(from[2], to[2]);
+        double[] topsX = Middles(byX).Select(x => Math.Min(to[1], heightAt(x, middleY, (from[2] + to[2]) / 2))).ToArray();
+        double[] topsZ = Middles(byZ).Select(z => Math.Min(to[1], heightAt((from[0] + to[0]) / 2, middleY, z))).ToArray();
+        bool alongX = topsX.Max() - topsX.Min() > topsZ.Max() - topsZ.Min();
+        var (bounds, tops, axis) = alongX ? (byX, topsX, 0) : (byZ, topsZ, 2);
+        if (tops.All(top => top >= to[1] - Epsilon)) return [element];
+
+        int up = BlockFacing.UP.Index;
+        var (lowEnd, highEnd) = alongX ? (BlockFacing.WEST.Index, BlockFacing.EAST.Index) : (BlockFacing.NORTH.Index, BlockFacing.SOUTH.Index);
+        ShapeElement filled = Filled(element, up, lowEnd, highEnd);
+        var strips = new List<ShapeElement>(tops.Length);
+        for (int k = 0; k < tops.Length; k++)
+        {
+            if (tops[k] <= from[1] + Epsilon) continue;
+            double[] lo = [.. from], hi = [.. to];
+            (lo[axis], hi[axis], hi[1]) = (bounds[k], bounds[k + 1], tops[k]);
+            ShapeElement strip = SubBox(filled, lo, hi);
+            if (tops[k] >= to[1] - Epsilon && element.FacesResolved?[up] == null) strip.FacesResolved![up] = null!;
+            if (k > 0 && Math.Max(from[1], tops[k - 1]) >= tops[k] - Epsilon) strip.FacesResolved![lowEnd] = null!;
+            if (k < tops.Length - 1 && Math.Max(from[1], tops[k + 1]) >= tops[k] - Epsilon) strip.FacesResolved![highEnd] = null!;
+            strips.Add(strip);
+        }
+
+        return strips;
+    }
+
+    // The element with each named face it leaves out filled in from its opposite face's texture, or its up face's, or any it has,
+    // the uvs the face's own voxels as UvLayout lays them, so a strip of it samples a matching slice.
+    private static ShapeElement Filled(ShapeElement element, params int[] fill)
+    {
+        var filled = element.Clone();
+        ShapeElementFace?[] faces = element.FacesResolved ?? new ShapeElementFace[6];
+        filled.FacesResolved = (ShapeElementFace[])faces.Clone();
+        foreach (int i in fill)
+        {
+            if (faces[i] != null || (faces[BlockFacing.ALLFACES[i].Opposite.Index] ?? faces[BlockFacing.UP.Index] ?? faces.FirstOrDefault(face => face != null))
+                is not { } source) continue;
+            var (uAxis, _, vAxis, _) = UvLayout(BlockFacing.ALLFACES[i].Code, 0);
+            filled.FacesResolved[i] = new ShapeElementFace
             {
-                foreach (var plane in cell.Where(half => half.Ny > Epsilon))
-                {
-                    double length = Math.Sqrt(plane.Nx * plane.Nx + plane.Ny * plane.Ny + plane.Nz * plane.Nz);
-                    int normal = VertexFlags.PackNormal(plane.Nx / length, plane.Ny / length, plane.Nz / length);
-                    IReadOnlyList<Corner> raised = Array.ConvertAll(footprint, corner
-                        => corner with { Y = (float)plane.HeightAt(corner.X, corner.Z), Flags = (corner.Flags & VertexFlags.ClearNormalBitMask) | normal });
-                    Emit(caps, cell.Where(half => half != plane).Concat(slab).Aggregate(raised, Clip), data);
-                }
-            }
+                Texture = source.Texture,
+                Uv = [(float)element.From![uAxis], (float)element.From[vAxis], (float)element.To![uAxis], (float)element.To[vAxis]],
+            };
         }
 
-        return caps;
+        return filled;
     }
 
-    // The face as ShapeTesselator.TesselateShapeElement lays out an up face, uvs and all, then turned as TesselateShape turns
-    // the whole mesh.
-    private static Corner[] Footprint(
-        Shape shape, double[] from, double[] to, ShapeElement element, ShapeElementFace top, TextureAtlasPosition texture, Vec3f rotation)
+    // lo, every whole voxel strictly between, and hi.
+    private static double[] VoxelBounds(double lo, double hi)
     {
-        int[] texels = shape.TextureSizes.TryGetValue(top.Texture, out var sized) ? sized : [shape.TextureWidth, shape.TextureHeight];
-        float perU = (texture.x2 - texture.x1) / texels[0], perV = (texture.y2 - texture.y1) / texels[1];
-        float[] uv = top.Uv ?? [0, 0, (float)(to[0] - from[0]), (float)(to[2] - from[2])];
-        var origin = new Vec2f(texture.x1 + uv[0] * perU, texture.y1 + uv[3] * perV);
-        var span = new Vec2f((uv[2] - uv[0]) * perU, (uv[1] - uv[3]) * perV);
-        span.X -= Math.Max(0, origin.X + span.X - texture.x2);
-        span.Y -= Math.Max(0, origin.Y + span.Y - texture.y2);
-        int light = ((element.ZOffset & 7) << 8) | top.Glow;
-
-        var quad = new MeshData(4, 6);
-        ModelCubeUtilExt.AddFace(quad, BlockFacing.UP,
-            new Vec3f((float)(from[0] + to[0]) / 32, (float)(from[1] + to[1]) / 32, (float)(from[2] + to[2]) / 32),
-            new Vec3f((float)(to[0] - from[0]) / 16, (float)(to[1] - from[1]) / 16, (float)(to[2] - from[2]) / 16),
-            origin, span, texture.atlasTextureId, element.Color, ModelCubeUtilExt.EnumShadeMode.On, [light, light, light, light],
-            uvRotation: (int)(top.Rotation / 90) % 4);
-        if (rotation.X != 0 || rotation.Y != 0 || rotation.Z != 0)
-            quad.Rotate(new Vec3f(0.5f, 0.5f, 0.5f), rotation.X * GameMath.DEG2RAD, rotation.Y * GameMath.DEG2RAD, rotation.Z * GameMath.DEG2RAD);
-        return [.. Enumerable.Range(0, 4).Select(i => CornerAt(quad, i))];
-    }
-
-    private static MeshData NewMesh(int vertices)
-        => new MeshData(Math.Max(vertices, 4), Math.Max(vertices, 4) * 6 / 4).WithColorMaps().WithRenderpasses().WithXyzFaces();
-
-    private static Corner CornerAt(MeshData mesh, int vertex) => new(
-        mesh.xyz[vertex * 3], mesh.xyz[vertex * 3 + 1], mesh.xyz[vertex * 3 + 2], mesh.Uv[vertex * 2], mesh.Uv[vertex * 2 + 1],
-        BitConverter.ToInt32(mesh.Rgba, vertex * 4), mesh.Flags?[vertex] ?? 0);
-
-    // Sutherland-Hodgman: the polygon's part on the kept side, a crossing corner taking the flags of the corner kept. A corner
-    // within Epsilon of the plane is kept and is its edges' crossing, so only an edge from one side clear to the other adds one.
-    private static IReadOnlyList<Corner> Clip(IReadOnlyList<Corner> polygon, HalfSpace half)
-    {
-        var kept = new List<Corner>(polygon.Count + 1);
-        for (int i = 0; i < polygon.Count; i++)
+        var bounds = new List<double> { lo };
+        for (double voxel = Math.Floor(lo) + 1; voxel < hi - Epsilon; voxel++)
         {
-            Corner a = polygon[i], b = polygon[(i + 1) % polygon.Count];
-            double pastA = a.Past(half), pastB = b.Past(half);
-            if (pastA <= Epsilon) kept.Add(a);
-            if (Math.Min(pastA, pastB) < -Epsilon && Math.Max(pastA, pastB) > Epsilon)
-                kept.Add(a.Toward(b, pastA / (pastA - pastB), pastA < 0 ? a.Flags : b.Flags));
+            if (voxel > lo + Epsilon) bounds.Add(voxel);
         }
 
-        return kept;
+        bounds.Add(hi);
+        return [.. bounds];
     }
 
-    // A polygon cut down to an edge or a point draws nothing.
-    private const double Sliver = 1e-6;
-
-    private static void Emit(MeshData mesh, IReadOnlyList<Corner> polygon, FaceData face)
-    {
-        if (polygon.Count < 3 || Area(polygon) < Sliver) return;
-        for (int i = 1; i < polygon.Count - 1; i += 2)
-        {
-            int first = mesh.VerticesCount;
-            foreach (var corner in new[] { polygon[0], polygon[i], polygon[i + 1], polygon[Math.Min(i + 2, polygon.Count - 1)] })
-                mesh.AddWithFlagsVertex(corner.X, corner.Y, corner.Z, corner.U, corner.V, corner.Rgba, corner.Flags);
-            mesh.AddQuadIndices(first);
-            mesh.AddTextureId(face.TextureId);
-            mesh.AddXyzFace(face.XyzFace);
-            mesh.AddColorMapIndex(face.Climate, face.Season);
-            mesh.AddRenderPass(face.RenderPass);
-        }
-    }
-
-    // Newell's method: half the length of the summed edge cross products.
-    private static double Area(IReadOnlyList<Corner> polygon)
-    {
-        double x = 0, y = 0, z = 0;
-        for (int i = 0; i < polygon.Count; i++)
-        {
-            Corner a = polygon[i], b = polygon[(i + 1) % polygon.Count];
-            x += (a.Y - b.Y) * (a.Z + b.Z);
-            y += (a.Z - b.Z) * (a.X + b.X);
-            z += (a.X - b.X) * (a.Y + b.Y);
-        }
-
-        return Math.Sqrt(x * x + y * y + z * z) / 2;
-    }
+    private static IEnumerable<double> Middles(double[] bounds) => bounds.Zip(bounds.Skip(1), (a, b) => (a + b) / 2);
 
     // Whether the box runs the cell's whole width along facing's axis.
     private static bool Spans(Cuboidf box, BlockFacing facing)
