@@ -71,7 +71,7 @@ internal static class RoofCut
     // A corner piece's boxes are two slopes' steps, one rising toward side and one across it, each step kept where its slope is
     // the lower (an outer corner, a hip) or the higher (an inner corner, a valley), so a step spanning one slope's run is the
     // other's. Only a valley's boxes reach the higher plane everywhere. A hip keeps the one cell under both planes, a valley two,
-    // split upright where the planes cross, so the split takes no cap.
+    // split upright where the planes cross.
     private static HalfSpace[][]? CornerFrom(Cuboidf[]? boxes, string? side)
     {
         if (boxes == null || side == null || BlockFacing.FromCode(side) is not { IsHorizontal: true } facing) return null;
