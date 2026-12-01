@@ -392,13 +392,16 @@ public class RoofCutTests
         Assert.Empty(over);
     }
 
-    // The packing check itself: a trapezoid, as the exact cut drew, comes back a parallelogram.
+    // The packing check itself: a rectangle comes back as it was, and a trapezoid, as the exact cut drew, a parallelogram. The uvs
+    // span a quarter of the atlas: the packing holds a span in 15 signed bits, so half or more reads back negative.
     [Fact]
-    public void TheSsboPackingRedrawsATrapezoidAsAParallelogram()
+    public void TheSsboPackingKeepsARectangleAndRedrawsATrapezoidAsAParallelogram()
     {
-        var mesh = new MeshData { xyz = [0, 0, 0, 0, 1, 0, 1, 0.5f, 0, 1, 0, 0], Uv = [0, 0, 0, 1, 1, 1, 1, 0] };
+        MeshData Quad(float corner2Y) => new() { xyz = [0, 0, 0, 0, 1, 0, 1, corner2Y, 0, 1, 0, 0], Uv = [0, 0, 0, 0.25f, 0.25f, 0.25f, 0.25f, 0] };
+        var (rectangle, trapezoid) = (Quad(1), Quad(0.5f));
 
-        Assert.NotEqual(Enumerable.Range(0, 4).Select(i => VertexOf(mesh, i)), AsSsboDraws(mesh, 0), new Close());
+        Assert.Equal(Enumerable.Range(0, 4).Select(i => VertexOf(rectangle, i)), AsSsboDraws(rectangle, 0), new Close());
+        Assert.Equal(Enumerable.Range(0, 4).Select(i => i == 2 ? VertexOf(trapezoid, i) with { Y = 1 } : VertexOf(trapezoid, i)), AsSsboDraws(trapezoid, 0), new Close());
     }
 
     // Each wall.json element cut to a box smaller on every axis, by a different share at each end, so a uv axis laid the wrong way
