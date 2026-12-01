@@ -1,6 +1,6 @@
 # 0106 — A Roofing roof hosts a wall in its cell
 
-- Status: Accepted
+- Status: Accepted; the mesh cut (`ClipMesh` and `Caps`) superseded by 0107
 - Created: 2026-11-24
 - Reflects: mod page requests https://mods.vintagestory.at/vssiding#cmt-240611, #cmt-245601 and #cmt-250864, and the Roofing author's reply (#cmt-241451); the `walls-under-roofing` proposal, which this replaces; branch `roof-hosts-wall`; Roofing 2.1.1's assets and its public block API (no DLL decompiled, as decision 0001); `patches/compat/vsroofing.json`; `RoofCut`; `SidingModSystem.IsRoofId`, `OnWallTop`, `FaceShifts`, `UnderDeckDropFor`, `DropGuest`; `GapShiftCollisionPatches.RawCollisionBoxes`, `RoofCutAt`, `UnderRoof`; `GuestSealingPatches`; `PanelInteractionPatches.InteractPrefix`, `BreakPrefix`; `GuestWalls.Edit`; `SidingWallBlock.EntityAt`, `SwapWallBlock`, `RoofRefuses`, `RefuseBaseFill`, `HasBaseFill`, `BreakGuestFrame`; `PlaceWallFrame`; `SidingWallEntity.Tesselate`; `RoofingScenarios` and `docs/compat/vsroofing-roofs.md`; `RoofCutTests`; decisions 0035, 0067, 0093, 0101; played once, 2026-11-25
 
