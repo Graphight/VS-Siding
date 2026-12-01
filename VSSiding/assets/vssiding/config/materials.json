@@ -261,7 +261,7 @@
 		},
 		"daub": {
 			DisplayName: "vssiding:finish-daub",
-			Texture: "game:block/clay/daub/browngolden/normal1",
+			Texture: "game:block/clay/daub/browngolden/normal*",
 			FloorElements: { back: { hboards: "back-lath-hboards", boards: "back-lath-boards" } },
 			BlockMaterial: "Soil",
 			Consumes: { type: "item", code: "game:daubraw-browngolden", quantity: 2 },
@@ -510,7 +510,7 @@
 		"daub-{color}": {
 			Match: { type: "item", code: "game:daubraw-*", variant: "color" },
 			DisplayName: "vssiding:finish-daub-{color}",
-			Texture: "game:block/clay/daub/{color}/normal1",
+			Texture: "game:block/clay/daub/{color}/normal*",
 			FloorElements: { back: { hboards: "back-lath-hboards", boards: "back-lath-boards" } },
 			BlockMaterial: "Soil",
 			Consumes: { type: "item", code: "game:daubraw-{color}", quantity: 2 },
