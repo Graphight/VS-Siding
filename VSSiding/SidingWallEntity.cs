@@ -375,18 +375,13 @@ public class SidingWallEntity : BlockEntity
         return [frame, glass];
     }
 
-    // Under a roof the mesh is a new one cut from the tesselator's, its caps appended; AddMeshData offsets their indices from the
-    // last one, which is each quad's highest (see Meshes).
-    private static MeshData Tesselate(
+    // Under a roof the shape is cut into a staircase first (RoofCut.Staircase).
+    internal static MeshData Tesselate(
         ITesselatorAPI tesselator, Shape shape, ITexPositionSource texSource, Vec3f rotation, string[] selectiveElements, HalfSpace[][]? cut)
     {
-        tesselator.TesselateShape(
-            "vssiding-wall", shape, out MeshData modeldata, texSource, rotation, 0, 0, 0, null, selectiveElements);
-        if (cut == null) return modeldata;
-
-        MeshData clipped = RoofCut.ClipMesh(modeldata, cut);
-        clipped.AddMeshData(RoofCut.Caps(shape, selectiveElements, rotation, texSource, cut));
-        return clipped;
+        tesselator.TesselateShape("vssiding-wall", cut == null ? shape : RoofCut.Staircase(shape, selectiveElements, rotation, cut),
+            out MeshData modeldata, texSource, rotation, 0, 0, 0, null, selectiveElements);
+        return modeldata;
     }
 
     internal static bool IsInfillElement(string name)

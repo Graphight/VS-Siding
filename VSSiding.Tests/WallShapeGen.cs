@@ -1799,9 +1799,12 @@ public static class WallShapeGen
         => [.. elements, .. DeckGroups("deck", deck), .. DeckGroups("ledge", Ledge(elements)), .. RimLedges(elements),
             .. DeckGroups("ledgesecond", Ledge(elements, "secondback")), .. RimLedges(elements, "secondback", "ledgesecond")];
 
+    internal static Element[] WallShape =>
+        [.. WithDeck([.. WallElements, .. RimPieces(WallElements), .. WallTiles(WallElements)], ((4, 12, 0), (16, 16, 16))), .. CapGroups("cap", ((0, 15, 0), (4, 16, 16)))];
+
     public static JObject Generate(string layout) => layout switch
     {
-        "wall" => Emit([.. WithDeck([.. WallElements, .. RimPieces(WallElements), .. WallTiles(WallElements)], ((4, 12, 0), (16, 16, 16))), .. CapGroups("cap", ((0, 15, 0), (4, 16, 16)))], WallTextures),
+        "wall" => Emit(WallShape, WallTextures),
         "floor" => Emit(FloorShape, FloorTextures),
         "cornerout" => Emit(
             [.. WithDeck(FrontEdgeOnSecondFace([.. CornerOutElements, .. CornerRimPieces(CornerOutElements), .. CornerTiles(CornerOutElements)]), ((4, 12, 4), (16, 16, 16))),

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using HarmonyLib;
 using Vintagestory.API.MathTools;
 using System;
 using System.Linq;
@@ -623,5 +624,52 @@ public class SidingWallBlockCollisionTests
 
         cells[pos.AddCopy(leftEnd.Points)] = Cell("glass");
         Assert.False(wall.NeighbourJoins(accessor, pos, "louvres").left);
+    }
+
+    // Stands for a hostable block, a chest in the wall's cell: the guest patches answer its boxes as the game patches them.
+    private class HostBlock : Block
+    {
+        internal static readonly Cuboidf[] Boxes = { new(0.0625f, 0, 0.0625f, 0.9375f, 0.875f, 0.9375f) };
+
+        public override Cuboidf[] GetSelectionBoxes(IBlockAccessor blockAccessor, BlockPos pos) => Boxes;
+
+        public override Cuboidf[] GetCollisionBoxes(IBlockAccessor blockAccessor, BlockPos pos) => Boxes;
+    }
+
+    // A bare frame hosted in a cell selects on its whole panel after the host's boxes, so a click lands on it rather than passing
+    // between its members, and still collides on its posts and plate alone (#198). The accessor answers the wall at the host's
+    // cell, in place of GuestWalls.
+    [Fact]
+    public void AHostedBareFrameSelectsOnItsWholePanelAndCollidesOnItsMembers()
+    {
+        var harmony = new Harmony("vssiding.tests.hostedbareframe");
+        HarmonyMethod Patch(string name) => new(AccessTools.Method(typeof(GapShiftCollisionPatches), name));
+        harmony.Patch(AccessTools.Method(typeof(HostBlock), nameof(Block.GetSelectionBoxes)), Patch("Prefix"), Patch("PostfixSelection"), finalizer: Patch("Finalizer"));
+        harmony.Patch(AccessTools.Method(typeof(HostBlock), nameof(Block.GetCollisionBoxes)), Patch("Prefix"), Patch("PostfixCollision"), finalizer: Patch("Finalizer"));
+        var host = new HostBlock { BlockId = 4093 };
+        var wall = new SidingWallBlock { Attributes = new JsonObject(JToken.Parse("""{ "Infills": {} }""")), SelectionBoxes = FullBoxes, CollisionBoxes = FullBoxes };
+        wall.VariantStrict["layout"] = "wall";
+        wall.VariantStrict["side"] = "west";
+        var pos = new BlockPos(10, 60, 10, 0);
+        var accessor = DispatchProxy.Create<IBlockAccessor, CellsAccessor>();
+        ((CellsAccessor)(object)accessor).Cells = new() { [pos] = (wall, new SidingWallEntity { Framing = "oak" }) };
+        static string Read(Cuboidf[] boxes) => string.Join("; ", boxes.Select(box => $"{box.GetType().Name} {box.X1} {box.Y1} {box.Z1} {box.X2} {box.Y2} {box.Z2}"));
+
+        bool[]? hostable = SidingModSystem.Hostable;
+        var marked = new bool[host.BlockId + 1];
+        marked[host.BlockId] = true;
+        SidingModSystem.Hostable = marked;
+        try
+        {
+            Assert.Equal(
+                (Read([.. HostBlock.Boxes, new PanelSelectionBox(FullBoxes[0])]),
+                    Read([.. HostBlock.Boxes, .. SidingWallBlock.ComputeCollisionBoxes("wall", "west", "oak", null, false, FullBoxes)])),
+                (Read(host.GetSelectionBoxes(accessor, pos)), Read(host.GetCollisionBoxes(accessor, pos))));
+        }
+        finally
+        {
+            SidingModSystem.Hostable = hostable;
+            harmony.UnpatchAll(harmony.Id);
+        }
     }
 }

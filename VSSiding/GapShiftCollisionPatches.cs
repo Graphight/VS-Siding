@@ -99,10 +99,10 @@ internal static class GapShiftCollisionPatches
     // The panel's boxes go after the host's, so the host's own indices (which shelves and ground
     // storage use to pick a slot) are unchanged, bar a roof's, cut to their part over its slope.
     private static void PostfixSelection(Block __instance, ref Cuboidf[] __result, IBlockAccessor __0, BlockPos __1)
-        => __result = ShiftAndAppendPanel(__instance, __result, __0, __1, wall => wall.SelectionBoxes, MarkedForPanel, roofOverCut: true);
+        => __result = ShiftAndAppendPanel(__instance, __result, __0, __1, wall => wall.SelectionBoxes, MarkedForPanel, selection: true);
 
     private static Cuboidf[] ShiftAndAppendPanel(Block instance, Cuboidf[] result,
-        IBlockAccessor blockAccessor, BlockPos pos, System.Func<SidingWallBlock, Cuboidf[]> fullBoxesOf, System.Func<Cuboidf[], Cuboidf[]>? markPanel = null, bool clampToCell = false, bool roofOverCut = false)
+        IBlockAccessor blockAccessor, BlockPos pos, System.Func<SidingWallBlock, Cuboidf[]> fullBoxesOf, System.Func<Cuboidf[], Cuboidf[]>? markPanel = null, bool clampToCell = false, bool selection = false)
     {
         Shift(instance, result, pos, out var shifted);
         // Vanilla only asks the cells an entity's box already overlaps, so a box past its own cell is never met.
@@ -115,12 +115,13 @@ internal static class GapShiftCollisionPatches
         if (SidingWallBlock.WallAt(blockAccessor, pos) is not { } found) return shifted;
         var (guestWall, guestEntity) = found;
 
-        var panelBoxes = guestWall.PanelCollisionBoxes(blockAccessor, pos, guestEntity, fullBoxesOf(guestWall));
+        var fullBoxes = fullBoxesOf(guestWall);
+        var panelBoxes = selection ? guestWall.PanelSelectionBoxes(guestEntity, fullBoxes) : guestWall.PanelCollisionBoxes(blockAccessor, pos, guestEntity, fullBoxes);
         if (RoofCutAt(instance, blockAccessor, pos) is { } cells)
         {
             panelBoxes = UnderRoof(panelBoxes, cells);
             // A ray picks the nearest box, and a roof's steps reach under its slope, in front of the wall either side (0106).
-            if (roofOverCut) shifted = Cut(RoofTopCache, shifted, cells, above: true);
+            if (selection) shifted = Cut(RoofTopCache, shifted, cells, above: true);
         }
 
         if (markPanel != null) panelBoxes = markPanel(panelBoxes);
