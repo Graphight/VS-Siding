@@ -1015,8 +1015,9 @@ public class SidingModSystem : ModSystem
     // Inventorys' fillers carry; null for every other block.
     internal static PropertyInfo?[]? MainPosByBlock;
 
-    // A RotateablePlaceable block (a cabinet) turns its boxes by its block entity's angle, so its
-    // default boxes don't say which face meets the wall; it takes its largest shift on every face,
+    // A RotateablePlaceable block (a cabinet) and a shape-material block (an antler mount, a scroll
+    // rack), each turning its boxes by its block entity's angle, have default boxes that don't say
+    // which face meets the wall; each takes its largest shift on every face,
     // right unless its front is the side against the wall. A trapdoor is squashed to the open part instead, and a roof spans
     // the whole cell over the wall.
     internal static double[] FaceShifts(Block block)
@@ -1025,7 +1026,7 @@ public class SidingModSystem : ModSystem
 
         var boxes = block.SelectionBoxes ?? block.CollisionBoxes;
         var shifts = HorizontalFaces.Select(face => FaceShift(boxes, face)).ToArray();
-        return block.HasBehavior<BlockBehaviorRotateablePlaceable>() ? shifts.Select(_ => shifts.Max()).ToArray() : shifts;
+        return block.HasBehavior<BlockBehaviorRotateablePlaceable>() || block is BlockShapeMaterialFromAttributes ? shifts.Select(_ => shifts.Max()).ToArray() : shifts;
     }
 
     // How far the panel thickness reaches past whatever inset the block's own default boxes already
