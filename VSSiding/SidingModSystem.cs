@@ -437,6 +437,15 @@ public class SidingModSystem : ModSystem
 
         try
         {
+            PatchButcherTable(harmony, api);
+        }
+        catch (Exception e)
+        {
+            api.Logger.Error("vssiding: Butchering patch skipped, finishing a carcass on a butcher table under a wall will peel a layer off the wall: {0}", e);
+        }
+
+        try
+        {
             SidingModePicker.PatchDialog(harmony);
         }
         catch (Exception e)
@@ -1467,6 +1476,65 @@ public class SidingModSystem : ModSystem
             yield return new CodeInstruction(OpCodes.Call, cellId);
         }
     }
+
+    // Butchering's table, finishing a carcass, breaks the cell above its middle and sets the bone pile there (#208).
+    private static void PatchButcherTable(Harmony harmony, ICoreAPI api)
+    {
+        if (api.ModLoader.GetMod("butchering")?.Systems.FirstOrDefault()?.GetType().Assembly is not { } assembly) return;
+
+        var table = assembly.GetType("Butchering.src.common.blockentity.BlockEntityButcherTable", throwOnError: true)!;
+        harmony.Patch(AccessTools.Method(table, "processItem"), transpiler: new HarmonyMethod(typeof(SidingModSystem), nameof(CarcassTranspiler)));
+    }
+
+    // The break and the set each get the table too, from processItem's this.
+    internal static IEnumerable<CodeInstruction> CarcassTranspiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var breakBlock = AccessTools.Method(typeof(IBlockAccessor), nameof(IBlockAccessor.BreakBlock), new[] { typeof(BlockPos), typeof(IPlayer), typeof(float) });
+        var setBlock = AccessTools.Method(typeof(IBlockAccessor), nameof(IBlockAccessor.SetBlock), new[] { typeof(int), typeof(BlockPos) });
+        var carcassBreak = AccessTools.Method(typeof(SidingModSystem), nameof(CarcassBreak));
+        var carcassSet = AccessTools.Method(typeof(SidingModSystem), nameof(CarcassSet));
+
+        int breaks = 0, sets = 0;
+        foreach (var instruction in instructions)
+        {
+            MethodInfo? replacement = instruction.Calls(breakBlock) ? carcassBreak : instruction.Calls(setBlock) ? carcassSet : null;
+            if (replacement == null)
+            {
+                yield return instruction;
+                continue;
+            }
+            if (replacement == carcassBreak) breaks++;
+            else sets++;
+            yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(instruction);
+            yield return new CodeInstruction(OpCodes.Call, replacement);
+        }
+
+        if ((breaks, sets) != (1, 1))
+            throw new InvalidOperationException($"Expected one BreakBlock and one SetBlock in the butcher table's processItem, found {breaks} and {sets}.");
+    }
+
+    internal static void CarcassBreak(IBlockAccessor accessor, BlockPos pos, IPlayer byPlayer, float dropQuantityMultiplier, BlockEntity table)
+    {
+        if (!IsSidingCell(table.Api, accessor, pos)) accessor.BreakBlock(pos, byPlayer, dropQuantityMultiplier);
+    }
+
+    // On a siding cell the bone pile's own drops go where the rest of the loot fell, so the player loses nothing.
+    internal static void CarcassSet(IBlockAccessor accessor, int blockId, BlockPos pos, BlockEntity table)
+    {
+        if (!IsSidingCell(table.Api, accessor, pos))
+        {
+            accessor.SetBlock(blockId, pos);
+            return;
+        }
+        if (table.Api.Side != EnumAppSide.Server) return;
+
+        IWorldAccessor world = table.Api.World;
+        foreach (ItemStack stack in world.GetBlock(blockId).GetDrops(world, pos, null) ?? Array.Empty<ItemStack>())
+            world.SpawnItemEntity(stack, pos);
+    }
+
+    internal static bool IsSidingCell(ICoreAPI api, IBlockAccessor accessor, BlockPos pos)
+        => accessor.GetBlock(pos) is SidingWallBlock or SidingFloorBlock || GuestWalls.GuestAt(api, pos) != null;
 
     // The block places only where every extra cell reads 0, so a free cell of the run reads 0 and
     // every other cell beside a wall, open air too, reads taken.
