@@ -1,4 +1,6 @@
+using System;
 using System.Linq;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
@@ -18,6 +20,11 @@ public class CarcassPatchTests
         }
     }
 
+    private class BreakOnly : BlockEntity
+    {
+        public void ProcessItem(IPlayer byPlayer) => Api.World.BlockAccessor.BreakBlock(Pos.UpCopy(), byPlayer);
+    }
+
     [Fact]
     public void TheCarcassBreakAndSetAskTheSidingCellRule()
     {
@@ -30,9 +37,23 @@ public class CarcassPatchTests
         var carcassSet = AccessTools.Method(typeof(SidingModSystem), nameof(SidingModSystem.CarcassSet));
         Assert.Equal((0, 0, 1, 1), (patched.Count(i => i.Calls(breakBlock)), patched.Count(i => i.Calls(setBlock)), patched.Count(i => i.Calls(carcassBreak)), patched.Count(i => i.Calls(carcassSet))));
 
-        // Applying it for real makes the runtime verify the rewritten IL, which the list above can't.
+        // Each replacement takes the table as its last argument, loaded from processItem's this.
+        var loads = patched.Select((instruction, n) => (instruction, n))
+            .Where(p => p.instruction.Calls(carcassBreak) || p.instruction.Calls(carcassSet))
+            .Select(p => patched[p.n - 1].opcode).ToList();
+        Assert.Equal(new[] { OpCodes.Ldarg_0, OpCodes.Ldarg_0 }, loads);
+
+        // Applying it for real checks Harmony builds the patched method; nothing runs it, so the loads above stand in for its arguments.
         var harmony = new Harmony("vssiding.tests.carcass");
         try { harmony.Patch(original, transpiler: new HarmonyMethod(typeof(SidingModSystem), nameof(SidingModSystem.CarcassTranspiler))); }
         finally { harmony.UnpatchAll("vssiding.tests.carcass"); }
+    }
+
+    // A Butchering update that drops either call leaves the patch refused at load, not half applied.
+    [Fact]
+    public void AMethodWithoutBothCallsIsRefused()
+    {
+        var original = AccessTools.Method(typeof(BreakOnly), nameof(BreakOnly.ProcessItem));
+        Assert.Throws<InvalidOperationException>(() => SidingModSystem.CarcassTranspiler(PatchProcessor.GetOriginalInstructions(original)).ToList());
     }
 }
