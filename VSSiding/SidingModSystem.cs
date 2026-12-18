@@ -69,6 +69,24 @@ public class SidingModSystem : ModSystem
         capi = api;
         clientApi = api;
         GuestWalls.StartClientSide(api);
+
+        // Here, not in Start: renderers draw only on the client, and a source-code mod compiles a separate assembly for each
+        // side, so in singleplayer the server's Start never sees the client's copy of its renderers. Dispose unpatches between sessions.
+        var harmony = new Harmony("vssiding");
+        // Every block renderer, vanilla or another mod's, builds its model matrix as ModelMat.Identity().Translate(pos - camera, ...)
+        // with pos a whole-block BlockPos, so the fraction goes into the matrix instead, and its own cell's light takes the open side's (0109).
+        foreach (var type in AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic).SelectMany(EveryOverridePatches.SafeGetTypes))
+        {
+            try
+            {
+                foreach (var method in BlockRendererMethods(type))
+                    harmony.Patch(method, transpiler: new HarmonyMethod(typeof(SidingModSystem), nameof(RendererMatrixTranspiler)));
+            }
+            catch (Exception e)
+            {
+                api.Logger.Error("vssiding: {0} shift patch skipped, it will draw unshifted, inside a hosted block's panel: {1}", type.FullName, e);
+            }
+        }
     }
 
     public override void Start(ICoreAPI api)
@@ -212,21 +230,6 @@ public class SidingModSystem : ModSystem
         catch (Exception e)
         {
             api.Logger.Error("vssiding: animated block shift patch skipped, a hosted chest will sink into its guest wall's panel while its lid moves: {0}", e);
-        }
-
-        // Every block renderer, vanilla or another mod's, builds its model matrix as ModelMat.Identity().Translate(pos - camera, ...)
-        // with pos a whole-block BlockPos, so the fraction goes into the matrix instead, and its own cell's light takes the open side's (0109).
-        foreach (var type in AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic).SelectMany(EveryOverridePatches.SafeGetTypes))
-        {
-            try
-            {
-                foreach (var method in BlockRendererMethods(type))
-                    harmony.Patch(method, transpiler: new HarmonyMethod(typeof(SidingModSystem), nameof(RendererMatrixTranspiler)));
-            }
-            catch (Exception e)
-            {
-                api.Logger.Error("vssiding: {0} shift patch skipped, it will draw unshifted, inside a hosted block's panel: {1}", type.FullName, e);
-            }
         }
 
         // BlockOilLamp sets its own basePos instead of calling base, so its flame needs its own patch.
