@@ -20,7 +20,8 @@ Each entry followed a report, so the list grew one bug at a time and could never
 A type is swept when it implements `IRenderer`, declares its own `OnRenderFrame(float, EnumRenderStage)`, and that method calls `Matrixf.Identity()`.
 It must also have exactly one `BlockPos` instance field, inherited ones counted, or none and exactly one field holding a `BlockEntity`, whose `Pos` field it draws at (`RendererPosField`).
 Every vanilla block renderer has that shape, and none of the cloud, entity, weather or measuring-rope renderers does.
-`Start` runs the filter over every type of every assembly loaded in the app domain (`LoadedTypes`); an assembly whose types fail to load (`ReflectionTypeLoadException`) keeps the ones that did.
+`StartClientSide` runs the filter over every type of every assembly loaded in the app domain, through the guest-wall patches' `SafeGetTypes`: an assembly whose types fail to load (`ReflectionTypeLoadException`) keeps the ones that did, and one that throws anything else is skipped.
+It runs on the client alone: `ModCompilationContext` compiles a source-code mod once per side into separate assemblies, and in singleplayer `Start` applies its patches once, from whichever side starts first, so a sweep there would patch the server's copy of such a mod's renderers while the client draws with its own.
 A type whose patch fails is logged by name and the sweep goes on.
 
 **The vanilla set is 18 renderers.**
@@ -46,10 +47,11 @@ The same transpiler swaps each swept method's `IBlockAccessor.GetLightRGBs`, by 
 The signpost and the pot in a firepit read no light themselves: `PreparedStandardShader(x, y, z)` (`RenderAPIGame`) seeds the shader's `RgbaLightIn` from the cell's light.
 That call is swapped for `HostedStandardShader`, which in a hosted cell overwrites the seed from the open side, times `colorMul` as vanilla does.
 A test checks that no method of the 18 keeps an unswapped light call.
+Another fakes a sealed guest and checks that both paths return the open side's light, never the light behind the panel.
 
 **A renderer that never hosts is left as it was.**
 Outside a hosted cell `GapShiftAt` returns (0, 0) and `ShiftMatrix` hands back the matrix untouched, `HostedLightRGBs` returns the cell's own light, and `HostedStandardShader` returns the shader as vanilla prepared it.
-So the sweep can patch a renderer it knows nothing about: the patched method differs from vanilla only in a cell that hosts a Siding wall.
+So the sweep can patch a renderer no list or test names: the patched method differs from vanilla only in a cell that hosts a Siding wall.
 The light reads run every frame for every swept renderer, so the hostable-id check reads `GetBlockRaw` before any `BlockPos` is built, and an unhosted cell allocates nothing (`HotPathAllocationTests`).
 
 **Other mods' renderers are covered without a list.**
@@ -65,5 +67,5 @@ A mod's renderer of the same shape is swept with no entry anywhere, as the three
 - The sweep misses a renderer that keeps its position in a property or a local, has two `BlockPos` fields, or never calls `Matrixf.Identity()` in its own `OnRenderFrame`; `AnimatableRenderer` starts from `Mat4f.Identity` and keeps its own patch from 0101.
 - In another mod's renderer, a method outside `OnRenderFrame` is patched on its anchor alone, without the reading each vanilla one had; one that starts a matrix somewhere other than the renderer's position would be shifted wrongly in a hosted cell.
 - A game update that changes a vanilla renderer fails the pinned set or method list, which is the prompt to read it again.
-- Every boot, server and client, reflects over every loaded type and reads the IL of each candidate's `OnRenderFrame`; the cost is not timed.
+- Every client start reflects over every loaded type and reads the IL of each candidate's `OnRenderFrame`; a dedicated server skips it, and the cost is not timed.
 - Checked by the unit tests; not yet looked at in game.
