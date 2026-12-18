@@ -83,7 +83,7 @@ public class GapShiftRendererPatchTests
     public static IEnumerable<object[]> SweptMethodData => SweptMethods.Select(method => new object[] { method });
 
     private static IEnumerable<Type> VanillaTypes() =>
-        SidingModSystem.LoadedTypes(new[] { typeof(IngotMoldRenderer).Assembly, typeof(EntityShapeRenderer).Assembly });
+        new[] { typeof(IngotMoldRenderer).Assembly, typeof(EntityShapeRenderer).Assembly }.SelectMany(EveryOverridePatches.SafeGetTypes);
 
     [Fact]
     public void TheSweepTakesEveryVanillaBlockRendererAndNothingElse()

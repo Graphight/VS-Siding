@@ -216,7 +216,7 @@ public class SidingModSystem : ModSystem
 
         // Every block renderer, vanilla or another mod's, builds its model matrix as ModelMat.Identity().Translate(pos - camera, ...)
         // with pos a whole-block BlockPos, so the fraction goes into the matrix instead, and its own cell's light takes the open side's (0109).
-        foreach (var type in LoadedTypes(AppDomain.CurrentDomain.GetAssemblies()))
+        foreach (var type in AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic).SelectMany(EveryOverridePatches.SafeGetTypes))
         {
             try
             {
@@ -536,13 +536,6 @@ public class SidingModSystem : ModSystem
         if (inserted != 1 || lit != 1)
             throw new InvalidOperationException($"Expected one Mat4f.Identity and one GetLightRGBs call in AnimatableRenderer.OnRenderFrame, found {inserted} and {lit}.");
     }
-
-    // A type that fails to load is left out, keeping the rest of its assembly.
-    internal static IEnumerable<Type> LoadedTypes(IEnumerable<Assembly> assemblies) => assemblies.Where(a => !a.IsDynamic).SelectMany(a =>
-    {
-        try { return a.GetTypes(); }
-        catch (ReflectionTypeLoadException e) { return e.Types.OfType<Type>().ToArray(); }
-    });
 
     // The position a block renderer draws at: its one BlockPos field, inherited ones counted, or with none its one block entity's Pos.
     internal static FieldInfo? RendererPosField(Type type)
