@@ -167,34 +167,23 @@ public class ButcheringScenarios : AtlasScenarioBase
         }
     }
 
-    // Finishing a carcass, the table breaks the cell above its middle and sets the bone pile there; over a wall that cell
-    // is kept and the bone pile's own drops, bones by size, land there instead (#208).
+    // Finishing a carcass, the table breaks the cell above its middle and sets the bone pile there; over a wall, a thin floor or
+    // a block hosting a guest wall that cell is kept and the bone pile's own drops, bones by size, land there instead (#208).
     [AtlasScenario(RollbackWorld = true, StrictIsolation = true)]
     public async Task Table_Should_KeepTheWallAboveItsMiddleAndDropTheBones_When_ACarcassIsFinished()
     {
         if (!ButcheringLoaded) return;
 
         BlockPos cell = World.Spawn.Offset(1, 2, 0);
-        BlockPos[] run = { cell, cell.NorthCopy(), cell.NorthCopy(2) };
-        BlockPos above = run[1].UpCopy();
+        BlockPos above = cell.NorthCopy().UpCopy();
         ITestPlayer player = await WallBuilder.JoinBuilder(World);
         try
         {
-            foreach (BlockPos column in run)
-            {
-                World.SetBlock("game:planks-aged-ud", column.DownCopy());
-                await WallBuilder.Raise(World, player, column, column.WestCopy(), "game:plank-oak", "game:clay-blue");
-            }
+            await RaiseRun(player, cell);
             await WallBuilder.Raise(World, player, above, above.WestCopy(), "game:plank-oak", "game:clay-blue", "game:plank-oak");
             var layers = WallBuilder.Layers(World, above);
 
-            player.Entity.LeftHandItemSlot.Itemstack = null;
-            player.Player.InventoryManager.ActiveHotbarSlot.Itemstack = new ItemStack(World.Api.World.GetBlock(new AssetLocation("butchering:butchertable-simple-north")));
-            FaceWest(player, cell);
-            var selection = new BlockSelection { Position = cell.Copy(), Face = BlockFacing.EAST, HitPosition = new Vec3d(0.5, 0.5, 0.5) };
-            World.BlockAt(cell).OnBlockInteractStart(player.Entity.World, player.Player, selection);
-            Assert.Equal("butchertable", World.BlockAt(cell).Code.FirstCodePart());
-
+            PlaceTable(player, cell);
             FinishCarcass(player, cell);
 
             Assert.Equal((true, layers, true), (World.BlockAt(above).Code.Domain == "vssiding", WallBuilder.Layers(World, above), Dropped(above, "game:bone") > 0));
@@ -204,6 +193,87 @@ public class ButcheringScenarios : AtlasScenarioBase
             player.Player.Disconnect();
             await World.Until(() => !player.IsConnected);
         }
+    }
+
+    // A thin floor over the table's middle is a ceiling two cells up.
+    [AtlasScenario(RollbackWorld = true, StrictIsolation = true)]
+    public async Task Table_Should_KeepTheThinFloorAboveItsMiddleAndDropTheBones_When_ACarcassIsFinished()
+    {
+        if (!ButcheringLoaded) return;
+
+        BlockPos cell = World.Spawn.Offset(1, 2, 0);
+        BlockPos above = cell.NorthCopy().UpCopy();
+        ITestPlayer player = await WallBuilder.JoinBuilder(World);
+        try
+        {
+            await RaiseRun(player, cell);
+            player.Entity.WatchedAttributes.SetString("vssidingFraming", "floor");
+            await WallBuilder.Raise(World, player, above, above.WestCopy(), "game:plank-oak", null);
+            var floor = (World.BlockAt(above).Code.ToString(), WallBuilder.Layers(World, above));
+
+            PlaceTable(player, cell);
+            FinishCarcass(player, cell);
+
+            Assert.Equal((floor, true), ((World.BlockAt(above).Code.ToString(), WallBuilder.Layers(World, above)), Dropped(above, "game:bone") > 0));
+        }
+        finally
+        {
+            player.Player.Disconnect();
+            await World.Until(() => !player.IsConnected);
+        }
+    }
+
+    // A lantern hosted in the wall above the table's middle is neither broken nor replaced, and its guest wall keeps its layers.
+    [AtlasScenario(RollbackWorld = true, StrictIsolation = true)]
+    public async Task Table_Should_KeepALanternHostedAboveItsMiddleAndDropTheBones_When_ACarcassIsFinished()
+    {
+        if (!ButcheringLoaded) return;
+
+        BlockPos cell = World.Spawn.Offset(1, 2, 0);
+        BlockPos above = cell.NorthCopy().UpCopy();
+        ITestPlayer player = await WallBuilder.JoinBuilder(World);
+        try
+        {
+            await RaiseRun(player, cell);
+            await WallBuilder.Raise(World, player, above, above.WestCopy(), "game:plank-oak", "game:clay-blue", "game:plank-oak");
+            player.Entity.LeftHandItemSlot.Itemstack = null;
+            player.Player.InventoryManager.ActiveHotbarSlot.Itemstack = WallBuilder.LanternStack(World);
+            var lanternSel = new BlockSelection { Position = above.Copy(), Face = BlockFacing.EAST, HitPosition = new Vec3d(0.5, 0.5, 0.5) };
+            Assert.True(World.BlockAt(above).OnBlockInteractStart(player.Entity.World, player.Player, lanternSel));
+            var hosted = (World.BlockAt(above).Code.ToString(), WallBuilder.GuestLayers(World, above));
+            Assert.NotNull(hosted.Item2);
+
+            PlaceTable(player, cell);
+            FinishCarcass(player, cell);
+
+            Assert.Equal((hosted, true), ((World.BlockAt(above).Code.ToString(), WallBuilder.GuestLayers(World, above)), Dropped(above, "game:bone") > 0));
+        }
+        finally
+        {
+            player.Player.Disconnect();
+            await World.Until(() => !player.IsConnected);
+        }
+    }
+
+    // A wall run three long from the cell northward, each column on a plank block.
+    private async Task RaiseRun(ITestPlayer player, BlockPos cell)
+    {
+        foreach (BlockPos column in new[] { cell, cell.NorthCopy(), cell.NorthCopy(2) })
+        {
+            World.SetBlock("game:planks-aged-ud", column.DownCopy());
+            await WallBuilder.Raise(World, player, column, column.WestCopy(), "game:plank-oak", "game:clay-blue");
+        }
+    }
+
+    // The table clicked onto the cell's east face from the east, so it runs north along the run, its middle one cell north.
+    private void PlaceTable(ITestPlayer player, BlockPos cell)
+    {
+        player.Entity.LeftHandItemSlot.Itemstack = null;
+        player.Player.InventoryManager.ActiveHotbarSlot.Itemstack = new ItemStack(World.Api.World.GetBlock(new AssetLocation("butchering:butchertable-simple-north")));
+        FaceWest(player, cell);
+        var selection = new BlockSelection { Position = cell.Copy(), Face = BlockFacing.EAST, HitPosition = new Vec3d(0.5, 0.5, 0.5) };
+        World.BlockAt(cell).OnBlockInteractStart(player.Entity.World, player.Player, selection);
+        Assert.Equal("butchertable", World.BlockAt(cell).Code.FirstCodePart());
     }
 
     // With nothing above its middle the table still sets the bone pile there, so the patch leaves Butchering's own path alone.
