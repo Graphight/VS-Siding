@@ -215,7 +215,7 @@ public class SidingModSystem : ModSystem
         }
 
         // Every block renderer, vanilla or another mod's, builds its model matrix as ModelMat.Identity().Translate(pos - camera, ...)
-        // with pos a whole-block BlockPos, so the fraction goes into the matrix instead (0109).
+        // with pos a whole-block BlockPos, so the fraction goes into the matrix instead, and its own cell's light takes the open side's (0109).
         foreach (var type in LoadedTypes(AppDomain.CurrentDomain.GetAssemblies()))
         {
             try
@@ -472,14 +472,30 @@ public class SidingModSystem : ModSystem
 
     // The renderer lights the whole mesh from its own cell's stored light, which in playtest read dark in a sealed guest's
     // cell while the cells on its open side were lit, so an opened hatch drew black. It also takes the open side's light.
-    internal static Vec4f HostedLightRGBs(IBlockAccessor accessor, int x, int y, int z)
+    internal static Vec4f HostedLightRGBs(IBlockAccessor accessor, int x, int y, int z) => OpenSideLightAt(accessor, x, y, z, accessor.GetLightRGBs(x, y, z));
+
+    internal static Vec4f HostedLightRGBsAt(IBlockAccessor accessor, BlockPos pos) => OpenSideLightAt(accessor, pos.X, pos.InternalY, pos.Z, accessor.GetLightRGBs(pos));
+
+    // Swept renderers ask this every frame, so the id check comes first and an unhosted cell allocates nothing.
+    private static Vec4f OpenSideLightAt(IBlockAccessor accessor, int x, int y, int z, Vec4f light)
     {
-        Vec4f light = accessor.GetLightRGBs(x, y, z);
+        Block block = accessor.GetBlockRaw(x, y, z);
+        if (!IsHostableId(block.BlockId)) return light;
         var pos = new BlockPos(x, y, z);
-        Block block = accessor.GetBlock(pos);
-        if (!IsHostableId(block.BlockId) || ApiRef(block) is not { } api
+        if (ApiRef(block) is not { } api
             || GuestWalls.GuestAt(api, pos) is not { Block: SidingWallBlock wall } guest || GuestWalls.Absorption(guest) <= 0) return light;
         return OpenSideLight(accessor, wall.Variant["layout"], wall.Variant["side"], x, y, z, light);
+    }
+
+    // PreparedStandardShader seeds RgbaLightIn from the cell's own light, the only light some renderers set (the signpost,
+    // the pot in a firepit), so a hosted cell's is overwritten from the open side, times colorMul as vanilla does.
+    internal static IStandardShaderProgram HostedStandardShader(IRenderAPI render, int x, int y, int z, Vec4f? colorMul)
+    {
+        var shader = render.PreparedStandardShader(x, y, z, colorMul);
+        if (capi?.World.BlockAccessor is not { } accessor || !IsHostableId(accessor.GetBlockRaw(x, y, z).BlockId)) return shader;
+        Vec4f light = HostedLightRGBs(accessor, x, y, z);
+        shader.RgbaLightIn = colorMul == null ? light : light.Mul(colorMul);
+        return shader;
     }
 
     // Each channel's brightest value over light and the cells on faces the panel leaves open, never past the panel.
@@ -561,6 +577,17 @@ public class SidingModSystem : ModSystem
     internal static bool IsShiftAnchor(CodeInstruction instruction, CodeInstruction? previous) =>
         instruction.Calls(MatrixIdentity) || instruction.Calls(MatrixSet) && previous != null && previous.Calls(CameraMatrixOriginf);
 
+    // Each light a block renderer reads for its cell, swapped for the hosted answer.
+    private static readonly (MethodInfo Vanilla, MethodInfo Hosted)[] LightSwaps =
+    {
+        (AccessTools.Method(typeof(IBlockAccessor), nameof(IBlockAccessor.GetLightRGBs), new[] { typeof(int), typeof(int), typeof(int) }),
+            AccessTools.Method(typeof(SidingModSystem), nameof(HostedLightRGBs))),
+        (AccessTools.Method(typeof(IBlockAccessor), nameof(IBlockAccessor.GetLightRGBs), new[] { typeof(BlockPos) }),
+            AccessTools.Method(typeof(SidingModSystem), nameof(HostedLightRGBsAt))),
+        (AccessTools.Method(typeof(IRenderAPI), nameof(IRenderAPI.PreparedStandardShader)),
+            AccessTools.Method(typeof(SidingModSystem), nameof(HostedStandardShader))),
+    };
+
     // Inserted after every Matrixf.Identity() and Set(CameraMatrixOriginf) in a block renderer's methods.
     // Translations commute, so shifting first moves everything the renderer then draws at pos.
     internal static Matrixf ShiftMatrix(Matrixf matrix, BlockPos? pos)
@@ -583,6 +610,12 @@ public class SidingModSystem : ModSystem
         CodeInstruction? previous = null;
         foreach (var instruction in instructions)
         {
+            foreach (var (vanilla, hosted) in LightSwaps)
+            {
+                if (!instruction.Calls(vanilla)) continue;
+                instruction.opcode = OpCodes.Call;
+                instruction.operand = hosted;
+            }
             yield return instruction;
             bool anchor = IsShiftAnchor(instruction, previous);
             previous = instruction;

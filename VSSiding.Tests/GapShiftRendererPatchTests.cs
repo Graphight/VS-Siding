@@ -127,6 +127,35 @@ public class GapShiftRendererPatchTests
         finally { harmony.UnpatchAll(harmony.Id); }
     }
 
+    // Every light read a swept renderer makes goes through the hosted answer, and none is left reading its own cell's alone.
+    [Fact]
+    public void EverySweptRendererTakesItsLightFromTheOpenSide()
+    {
+        var vanilla = new[]
+        {
+            AccessTools.Method(typeof(IBlockAccessor), nameof(IBlockAccessor.GetLightRGBs), new[] { typeof(int), typeof(int), typeof(int) }),
+            AccessTools.Method(typeof(IBlockAccessor), nameof(IBlockAccessor.GetLightRGBs), new[] { typeof(BlockPos) }),
+            AccessTools.Method(typeof(IRenderAPI), nameof(IRenderAPI.PreparedStandardShader)),
+        };
+        var hosted = new[] { nameof(SidingModSystem.HostedLightRGBs), nameof(SidingModSystem.HostedLightRGBsAt), nameof(SidingModSystem.HostedStandardShader) }
+            .Select(m => AccessTools.Method(typeof(SidingModSystem), m)).ToList();
+
+        var lit = new Dictionary<string, string>();
+        foreach (var type in VanillaTypes().Where(t => Swept.Contains(t.Name)))
+        {
+            var patched = SidingModSystem.BlockRendererMethods(type).ToList();
+            foreach (var method in AccessTools.GetDeclaredMethods(type).Where(m => m.GetMethodBody() != null))
+            {
+                var code = PatchProcessor.GetOriginalInstructions(method);
+                if (patched.Contains(method)) code = SidingModSystem.RendererMatrixTranspiler(code, method).ToList();
+                if (code.Any(i => vanilla.Any(i.Calls))) lit[$"{type.Name}.{method.Name}"] = "own cell";
+                else if (code.Any(i => hosted.Any(i.Calls))) lit[$"{type.Name}.{method.Name}"] = "open side";
+            }
+        }
+
+        Assert.Equal(Swept.ToDictionary(name => $"{name}.OnRenderFrame", _ => "open side"), lit);
+    }
+
     [Theory]
     [InlineData(typeof(Block))]
     [InlineData(typeof(BlockOilLamp))]

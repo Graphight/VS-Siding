@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using Vintagestory.API.Common;
@@ -76,5 +77,37 @@ public class HotPathAllocationTests
             ["a decked wall's boxes"] = 0,
             ["a host that is no roof's cut"] = 0,
         }, actual);
+    }
+
+    // An unhosted cell, the only kind there is outside a wall, asks for its block and light and nothing else.
+    private class UnhostedAccessor : DispatchProxy
+    {
+        private static readonly Block Air = new();
+        private static readonly Vec4f Light = new(0.5f, 0.5f, 0.5f, 1);
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod?.Name switch
+        {
+            nameof(IBlockAccessor.GetBlockRaw) => Air,
+            nameof(IBlockAccessor.GetLightRGBs) => Light,
+            _ => throw new NotSupportedException($"{targetMethod?.Name} is not stubbed"),
+        };
+    }
+
+    // Every swept renderer asks this every frame. The stub's own calls allocate their argument arrays, so they are the baseline.
+    [Fact]
+    public void AnUnhostedCellsLightAllocatesNothingPastItsAccessorCalls()
+    {
+        var accessor = DispatchProxy.Create<IBlockAccessor, UnhostedAccessor>();
+        var pos = new BlockPos(5, 60, 9, 0);
+
+        var actual = new Dictionary<string, long>
+        {
+            ["by coordinates"] = BytesPerCall(() => SidingModSystem.HostedLightRGBs(accessor, 5, 60, 9))
+                - BytesPerCall(() => { accessor.GetLightRGBs(5, 60, 9); accessor.GetBlockRaw(5, 60, 9); }),
+            ["by position"] = BytesPerCall(() => SidingModSystem.HostedLightRGBsAt(accessor, pos))
+                - BytesPerCall(() => { accessor.GetLightRGBs(pos); accessor.GetBlockRaw(5, 60, 9); }),
+        };
+
+        Assert.Equal(new Dictionary<string, long> { ["by coordinates"] = 0, ["by position"] = 0 }, actual);
     }
 }
