@@ -5,6 +5,7 @@ using Atlas.Api;
 using Atlas.XUnit;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
+using Vintagestory.GameContent;
 using Xunit;
 
 namespace VSSiding.E2E.Tests;
@@ -165,4 +166,98 @@ public class ButcheringScenarios : AtlasScenarioBase
             await World.Until(() => !player.IsConnected);
         }
     }
+
+    // Finishing a carcass, the table breaks the cell above its middle and sets the bone pile there; over a wall that cell
+    // is kept and the bone pile's own drops, bones by size, land there instead (#208).
+    [AtlasScenario(RollbackWorld = true, StrictIsolation = true)]
+    public async Task Table_Should_KeepTheWallAboveItsMiddleAndDropTheBones_When_ACarcassIsFinished()
+    {
+        if (!ButcheringLoaded) return;
+
+        BlockPos cell = World.Spawn.Offset(1, 2, 0);
+        BlockPos[] run = { cell, cell.NorthCopy(), cell.NorthCopy(2) };
+        BlockPos above = run[1].UpCopy();
+        ITestPlayer player = await WallBuilder.JoinBuilder(World);
+        try
+        {
+            foreach (BlockPos column in run)
+            {
+                World.SetBlock("game:planks-aged-ud", column.DownCopy());
+                await WallBuilder.Raise(World, player, column, column.WestCopy(), "game:plank-oak", "game:clay-blue");
+            }
+            await WallBuilder.Raise(World, player, above, above.WestCopy(), "game:plank-oak", "game:clay-blue", "game:plank-oak");
+            var layers = WallBuilder.Layers(World, above);
+
+            player.Entity.LeftHandItemSlot.Itemstack = null;
+            player.Player.InventoryManager.ActiveHotbarSlot.Itemstack = new ItemStack(World.Api.World.GetBlock(new AssetLocation("butchering:butchertable-simple-north")));
+            FaceWest(player, cell);
+            var selection = new BlockSelection { Position = cell.Copy(), Face = BlockFacing.EAST, HitPosition = new Vec3d(0.5, 0.5, 0.5) };
+            World.BlockAt(cell).OnBlockInteractStart(player.Entity.World, player.Player, selection);
+            Assert.Equal("butchertable", World.BlockAt(cell).Code.FirstCodePart());
+
+            FinishCarcass(player, cell);
+
+            Assert.Equal((true, layers, true), (World.BlockAt(above).Code.Domain == "vssiding", WallBuilder.Layers(World, above), Dropped(above, "game:bone") > 0));
+        }
+        finally
+        {
+            player.Player.Disconnect();
+            await World.Until(() => !player.IsConnected);
+        }
+    }
+
+    // With nothing above its middle the table still sets the bone pile there, so the patch leaves Butchering's own path alone.
+    [AtlasScenario(RollbackWorld = true, StrictIsolation = true)]
+    public async Task Table_Should_SetTheBonePileAboveItsMiddle_When_NoWallIsThere()
+    {
+        if (!ButcheringLoaded) return;
+
+        BlockPos cell = World.Spawn.Offset(1, 2, 0);
+        BlockPos[] run = { cell, cell.NorthCopy(), cell.NorthCopy(2) };
+        ITestPlayer player = await WallBuilder.JoinBuilder(World);
+        try
+        {
+            foreach (BlockPos column in run)
+                World.SetBlock("game:planks-aged-ud", column.DownCopy());
+
+            player.Entity.LeftHandItemSlot.Itemstack = null;
+            FaceWest(player, cell);
+            var stack = new ItemStack(World.Api.World.GetBlock(new AssetLocation("butchering:butchertable-simple-north")));
+            var selection = new BlockSelection { Position = cell.Copy(), Face = BlockFacing.UP, HitPosition = new Vec3d(0.5, 0, 0.5) };
+            string failureCode = "";
+            Assert.True(stack.Block.TryPlaceBlock(player.Entity.World, player.Player, stack, selection, ref failureCode), failureCode);
+
+            FinishCarcass(player, cell);
+
+            Assert.Equal("game:carcass-medium", World.BlockAt(run[1].UpCopy()).Code.ToString());
+        }
+        finally
+        {
+            player.Player.Disconnect();
+            await World.Until(() => !player.IsConnected);
+        }
+    }
+
+    // Standing east of the run facing west, as CompatProbeScenarios.Host does: the table runs north from the cell, its entity in the cell.
+    private static void FaceWest(ITestPlayer player, BlockPos cell)
+    {
+        player.Entity.Pos.SetPos(cell.X + 2.5, cell.Y, cell.Z + 0.5);
+        player.Entity.Pos.Yaw = 3 * GameMath.PIHALF;
+    }
+
+    // A bled-out hare on the table, its carcass the medium bone pile, finished the way a knife's hold does: processItem, reached by name.
+    private void FinishCarcass(ITestPlayer player, BlockPos table)
+    {
+        player.Player.InventoryManager.ActiveHotbarSlot.Itemstack = null;
+        BlockEntityContainer entity = World.BlockEntityAt<BlockEntityContainer>(table)!;
+        var carcass = new ItemStack(World.Api.World.GetItem(new AssetLocation("butchering:deadhare-male-arctic-1-bledout")));
+        carcass.Attributes.SetString("AnimalCarcass", "game:carcass-medium");
+        entity.Inventory[0].Itemstack = carcass;
+        var processItem = entity.GetType().GetMethod("processItem", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        Assert.True((bool)processItem.Invoke(entity, new object[] { player.Player, 4 })!);
+    }
+
+    private int Dropped(BlockPos cell, string code)
+        => World.Api.World.GetEntitiesAround(cell.ToVec3d().Add(0.5, 0.5, 0.5), 3, 3, entity => entity is EntityItem)
+            .Cast<EntityItem>().Where(item => item.Itemstack.Collectible.Code.ToString() == code).Sum(item => item.Itemstack.StackSize);
 }
