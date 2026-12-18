@@ -114,9 +114,12 @@ public class GapShiftRendererPatchTests
         var cameraMatrix = AccessTools.PropertyGetter(typeof(IRenderAPI), nameof(IRenderAPI.CameraMatrixOriginf));
         var shifts = new[] { nameof(SidingModSystem.ShiftMatrix), nameof(SidingModSystem.ShiftEntityMatrix) }
             .Select(m => AccessTools.Method(typeof(SidingModSystem), m)).ToList();
+        // A BlockPos field goes to ShiftMatrix, a block entity field to ShiftEntityMatrix; the other would take the wrong argument type.
+        var expected = SidingModSystem.RendererPosField(original.DeclaringType!)!.FieldType == typeof(BlockPos)
+            ? nameof(SidingModSystem.ShiftMatrix) : nameof(SidingModSystem.ShiftEntityMatrix);
         var anchorAt = patched.Select((i, n) => (i, n))
-            .Where(p => p.i.Calls(identity) || p.i.Calls(set) && patched[p.n - 1].Calls(cameraMatrix)).Select(p => p.n + 3).ToList();
-        var shiftAt = patched.Select((i, n) => (i, n)).Where(p => shifts.Any(p.i.Calls)).Select(p => p.n).ToList();
+            .Where(p => p.i.Calls(identity) || p.i.Calls(set) && patched[p.n - 1].Calls(cameraMatrix)).Select(p => (p.n + 3, expected)).ToList();
+        var shiftAt = patched.Select((i, n) => (i, n)).Where(p => shifts.Any(p.i.Calls)).Select(p => (p.n, ((MethodInfo)p.i.operand).Name)).ToList();
 
         Assert.NotEmpty(anchorAt);
         Assert.Equal(anchorAt, shiftAt);
