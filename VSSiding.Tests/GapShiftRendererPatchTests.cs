@@ -67,22 +67,64 @@ public class GapShiftRendererPatchTests
         Assert.Equal((0.5f, 0.4f, 0.2f, 0.3f), (light.R, light.G, light.B, light.A));
     }
 
-    [Theory]
-    [InlineData(typeof(FirepitContentsRenderer))]
-    [InlineData(typeof(PotInFirepitRenderer))]
-    [InlineData(typeof(BlockEntitySignRenderer))]
-    public void EveryIdentityMatrixIsFollowedByTheShift(Type renderer)
+    // Every vanilla block renderer. A game update that adds, renames or reshapes one changes this set.
+    private static readonly string[] Swept =
     {
-        var original = AccessTools.Method(renderer, "OnRenderFrame");
+        "AnvilPartRenderer", "AnvilWorkItemRenderer", "BlockEntitySignPostRenderer", "BlockEntitySignRenderer", "BloomeryContentsRenderer",
+        "ChestLabelRenderer", "ClayFormRenderer", "FirepitContentsRenderer", "ForgeContentsRenderer", "FruitpressContentsRenderer",
+        "GroundStorageRenderer", "HelveHammerRenderer", "IngotMoldRenderer", "KnappingRenderer", "PotInFirepitRenderer",
+        "QuernTopRenderer", "ResonatorRenderer", "ToolMoldRenderer",
+    };
+
+    // Each one's OnRenderFrame, and the outline the anvil, knapping and clay form build in RenderRecipeOutLine.
+    private static readonly string[] SweptMethods = Swept.Select(name => $"{name}.OnRenderFrame")
+        .Concat(new[] { "AnvilWorkItemRenderer", "ClayFormRenderer", "KnappingRenderer" }.Select(name => $"{name}.RenderRecipeOutLine")).ToArray();
+
+    public static IEnumerable<object[]> SweptMethodData => SweptMethods.Select(method => new object[] { method });
+
+    private static IEnumerable<Type> VanillaTypes() =>
+        SidingModSystem.LoadedTypes(new[] { typeof(IngotMoldRenderer).Assembly, typeof(EntityShapeRenderer).Assembly });
+
+    [Fact]
+    public void TheSweepTakesEveryVanillaBlockRendererAndNothingElse()
+    {
+        var swept = VanillaTypes().Where(t => SidingModSystem.BlockRendererMethods(t).Any()).Select(t => t.Name).Order();
+
+        Assert.Equal(Swept.Order(), swept);
+    }
+
+    [Fact]
+    public void TheSweepPatchesEachMethodThatStartsAMatrixAtTheRenderersPosition()
+    {
+        var patched = VanillaTypes().SelectMany(SidingModSystem.BlockRendererMethods).Select(m => $"{m.DeclaringType!.Name}.{m.Name}").Order();
+
+        Assert.Equal(SweptMethods.Order(), patched);
+    }
+
+    [Theory]
+    [MemberData(nameof(SweptMethodData))]
+    public void EveryIdentityAndCameraSetIsFollowedByTheShift(string name)
+    {
+        var (typeName, methodName) = (name.Split('.')[0], name.Split('.')[1]);
+        var original = SidingModSystem.BlockRendererMethods(VanillaTypes().Single(t => t.Name == typeName)).Single(m => m.Name == methodName);
         var patched = SidingModSystem.RendererMatrixTranspiler(PatchProcessor.GetOriginalInstructions(original), original).ToList();
 
         var identity = AccessTools.Method(typeof(Matrixf), nameof(Matrixf.Identity));
-        var shift = AccessTools.Method(typeof(SidingModSystem), nameof(SidingModSystem.ShiftMatrix));
-        var identityAt = patched.Select((i, n) => (i, n)).Where(p => p.i.Calls(identity)).Select(p => p.n + 5).ToList();
-        var shiftAt = patched.Select((i, n) => (i, n)).Where(p => p.i.Calls(shift)).Select(p => p.n).ToList();
+        var set = AccessTools.Method(typeof(Matrixf), nameof(Matrixf.Set), new[] { typeof(float[]) });
+        var cameraMatrix = AccessTools.PropertyGetter(typeof(IRenderAPI), nameof(IRenderAPI.CameraMatrixOriginf));
+        var shifts = new[] { nameof(SidingModSystem.ShiftMatrix), nameof(SidingModSystem.ShiftEntityMatrix) }
+            .Select(m => AccessTools.Method(typeof(SidingModSystem), m)).ToList();
+        var anchorAt = patched.Select((i, n) => (i, n))
+            .Where(p => p.i.Calls(identity) || p.i.Calls(set) && patched[p.n - 1].Calls(cameraMatrix)).Select(p => p.n + 3).ToList();
+        var shiftAt = patched.Select((i, n) => (i, n)).Where(p => shifts.Any(p.i.Calls)).Select(p => p.n).ToList();
 
-        Assert.NotEmpty(identityAt);
-        Assert.Equal(identityAt, shiftAt);
+        Assert.NotEmpty(anchorAt);
+        Assert.Equal(anchorAt, shiftAt);
+
+        // Applying it for real makes the runtime verify the rewritten IL, which the list above can't.
+        var harmony = new Harmony($"vssiding.tests.{name}");
+        try { harmony.Patch(original, transpiler: new HarmonyMethod(typeof(SidingModSystem), nameof(SidingModSystem.RendererMatrixTranspiler))); }
+        finally { harmony.UnpatchAll(harmony.Id); }
     }
 
     [Theory]

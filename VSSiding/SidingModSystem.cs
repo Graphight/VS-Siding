@@ -214,18 +214,18 @@ public class SidingModSystem : ModSystem
             api.Logger.Error("vssiding: animated block shift patch skipped, a hosted chest will sink into its guest wall's panel while its lid moves: {0}", e);
         }
 
-        // Each of these builds its model matrix as ModelMat.Identity().Translate(pos - camera, ...),
-        // with pos a whole-block BlockPos, so the fraction goes into the matrix instead.
-        foreach (var renderer in new[] { typeof(FirepitContentsRenderer), typeof(PotInFirepitRenderer), typeof(BlockEntitySignRenderer) })
+        // Every block renderer, vanilla or another mod's, builds its model matrix as ModelMat.Identity().Translate(pos - camera, ...)
+        // with pos a whole-block BlockPos, so the fraction goes into the matrix instead (0109).
+        foreach (var type in LoadedTypes(AppDomain.CurrentDomain.GetAssemblies()))
         {
             try
             {
-                harmony.Patch(AccessTools.Method(renderer, "OnRenderFrame"),
-                    transpiler: new HarmonyMethod(typeof(SidingModSystem), nameof(RendererMatrixTranspiler)));
+                foreach (var method in BlockRendererMethods(type))
+                    harmony.Patch(method, transpiler: new HarmonyMethod(typeof(SidingModSystem), nameof(RendererMatrixTranspiler)));
             }
             catch (Exception e)
             {
-                api.Logger.Error("vssiding: {0} shift patch skipped, it will draw unshifted, inside a hosted block's panel: {1}", renderer.Name, e);
+                api.Logger.Error("vssiding: {0} shift patch skipped, it will draw unshifted, inside a hosted block's panel: {1}", type.FullName, e);
             }
         }
 
@@ -521,37 +521,80 @@ public class SidingModSystem : ModSystem
             throw new InvalidOperationException($"Expected one Mat4f.Identity and one GetLightRGBs call in AnimatableRenderer.OnRenderFrame, found {inserted} and {lit}.");
     }
 
-    // Inserted after every Matrixf.Identity() in the renderer's OnRenderFrame. Translations
-    // commute, so shifting first moves everything the renderer then draws at pos.
-    internal static Matrixf ShiftMatrix(Matrixf matrix, ICoreClientAPI api, BlockPos pos)
+    // A type that fails to load is left out, keeping the rest of its assembly.
+    internal static IEnumerable<Type> LoadedTypes(IEnumerable<Assembly> assemblies) => assemblies.Where(a => !a.IsDynamic).SelectMany(a =>
     {
+        try { return a.GetTypes(); }
+        catch (ReflectionTypeLoadException e) { return e.Types.OfType<Type>().ToArray(); }
+    });
+
+    // The position a block renderer draws at: its one BlockPos field, inherited ones counted, or with none its one block entity's Pos.
+    internal static FieldInfo? RendererPosField(Type type)
+    {
+        var fields = new List<FieldInfo>();
+        for (var t = type; t != null; t = t.BaseType)
+            fields.AddRange(t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly));
+        var positions = fields.Where(f => f.FieldType == typeof(BlockPos)).ToList();
+        var entities = fields.Where(f => typeof(BlockEntity).IsAssignableFrom(f.FieldType)).ToList();
+        return positions.Count == 1 ? positions[0] : positions.Count == 0 && entities.Count == 1 ? entities[0] : null;
+    }
+
+    // A block renderer is one with one position to draw at whose own OnRenderFrame resets a model matrix. The shift goes into
+    // every method it declares that starts a matrix at that position, OnRenderFrame and any it calls, such as RenderRecipeOutLine.
+    internal static IEnumerable<MethodInfo> BlockRendererMethods(Type type)
+    {
+        if (type.IsInterface || !typeof(IRenderer).IsAssignableFrom(type) || RendererPosField(type) == null
+            || AccessTools.DeclaredMethod(type, nameof(IRenderer.OnRenderFrame), new[] { typeof(float), typeof(EnumRenderStage) }) is not { IsAbstract: false } frame
+            || !PatchProcessor.GetOriginalInstructions(frame).Any(i => i.Calls(MatrixIdentity)))
+            return Enumerable.Empty<MethodInfo>();
+        return AccessTools.GetDeclaredMethods(type).Where(m => !m.IsStatic && m.GetMethodBody() != null)
+            .Where(m => PatchProcessor.GetOriginalInstructions(m) is var code && code.Where((i, n) => IsShiftAnchor(i, n > 0 ? code[n - 1] : null)).Any())
+            .ToList();
+    }
+
+    private static readonly MethodInfo MatrixIdentity = AccessTools.Method(typeof(Matrixf), nameof(Matrixf.Identity));
+    private static readonly MethodInfo MatrixSet = AccessTools.Method(typeof(Matrixf), nameof(Matrixf.Set), new[] { typeof(float[]) });
+    private static readonly MethodInfo CameraMatrixOriginf = AccessTools.PropertyGetter(typeof(IRenderAPI), nameof(IRenderAPI.CameraMatrixOriginf));
+
+    // Only a Set from CameraMatrixOriginf starts a matrix from the renderer's position (the anvil's, knapping's and clay form's
+    // outlines); the helve hammer's shadow Set multiplies in its already shifted model matrix, and would shift twice.
+    internal static bool IsShiftAnchor(CodeInstruction instruction, CodeInstruction? previous) =>
+        instruction.Calls(MatrixIdentity) || instruction.Calls(MatrixSet) && previous != null && previous.Calls(CameraMatrixOriginf);
+
+    // Inserted after every Matrixf.Identity() and Set(CameraMatrixOriginf) in a block renderer's methods.
+    // Translations commute, so shifting first moves everything the renderer then draws at pos.
+    internal static Matrixf ShiftMatrix(Matrixf matrix, BlockPos? pos)
+    {
+        if (pos == null || capi is not { } api) return matrix;
         var (dx, dz) = GapShiftAt(pos, api.World.BlockAccessor.GetBlock(pos));
         return dx == 0 && dz == 0 ? matrix : matrix.Translate(dx, 0, dz);
     }
 
+    internal static Matrixf ShiftEntityMatrix(Matrixf matrix, BlockEntity? entity) => ShiftMatrix(matrix, entity?.Pos);
+
     internal static IEnumerable<CodeInstruction> RendererMatrixTranspiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
     {
-        var renderer = original.DeclaringType!;
-        var apiField = AccessTools.Field(renderer, "api") ?? AccessTools.Field(renderer, "capi");
-        var posField = AccessTools.Field(renderer, "pos");
-        var identity = AccessTools.Method(typeof(Matrixf), nameof(Matrixf.Identity));
-        var shift = AccessTools.Method(typeof(SidingModSystem), nameof(ShiftMatrix));
+        var posField = RendererPosField(original.DeclaringType!)!;
+        var shift = posField.FieldType == typeof(BlockPos)
+            ? AccessTools.Method(typeof(SidingModSystem), nameof(ShiftMatrix))
+            : AccessTools.Method(typeof(SidingModSystem), nameof(ShiftEntityMatrix));
 
         int inserted = 0;
+        CodeInstruction? previous = null;
         foreach (var instruction in instructions)
         {
             yield return instruction;
-            if (!instruction.Calls(identity)) continue;
+            bool anchor = IsShiftAnchor(instruction, previous);
+            previous = instruction;
+            if (!anchor) continue;
             inserted++;
-            yield return new CodeInstruction(OpCodes.Ldarg_0);
-            yield return new CodeInstruction(OpCodes.Ldfld, apiField);
             yield return new CodeInstruction(OpCodes.Ldarg_0);
             yield return new CodeInstruction(OpCodes.Ldfld, posField);
             yield return new CodeInstruction(OpCodes.Call, shift);
         }
 
         if (inserted == 0)
-            throw new InvalidOperationException($"{renderer.Name}.OnRenderFrame no longer calls Matrixf.Identity().");
+            throw new InvalidOperationException($"{original.DeclaringType!.Name}.{original.Name} no longer calls Matrixf.Identity() or Set(CameraMatrixOriginf).");
     }
 
     // Block.OnAsyncClientParticleTick rewrites basePos from pos on every tick right before
