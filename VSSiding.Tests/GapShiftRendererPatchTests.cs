@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
+using Vintagestory.API.Datastructures;
 using Vintagestory.API.MathTools;
 using Vintagestory.Client.NoObf;
 using Vintagestory.GameContent;
@@ -14,6 +16,7 @@ namespace VSSiding.Tests;
 
 // The renderers that draw a hosted block outside chunk tesselation. A game update that renames a
 // field or drops the anchor call fails here rather than silently leaving the draw unshifted.
+[Collection("SidingModSystem statics")]
 public class GapShiftRendererPatchTests
 {
     [Fact]
@@ -157,6 +160,92 @@ public class GapShiftRendererPatchTests
         }
 
         Assert.Equal(Swept.ToDictionary(name => $"{name}.OnRenderFrame", _ => "open side"), lit);
+    }
+
+    // One proxy type answers every interface the light paths reach, each instance from its own lambda.
+    private class Fake : DispatchProxy
+    {
+        private System.Func<string, object?[], object?> answer = null!;
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => answer(targetMethod!.Name, args ?? Array.Empty<object?>());
+
+        internal static T Of<T>(System.Func<string, object?[], object?> answer)
+        {
+            T proxy = DispatchProxy.Create<T, Fake>();
+            ((Fake)(object)proxy!).answer = answer;
+            return proxy;
+        }
+    }
+
+    // A sealed west-panel guest: its own cell stores dark light, the cell behind its panel the brightest, the open side between.
+    // Both light paths the sweep hands a renderer take the open side's, and PreparedStandardShader's seed is overwritten with it.
+    [Fact]
+    public void ARendererInASealedGuestsCellIsLitFromTheOpenSide()
+    {
+        var cell = new BlockPos(10, 60, 10, 0);
+        var host = new Block { BlockId = 4092 };
+        var wall = new SidingWallBlock
+        {
+            Code = new AssetLocation("vssiding", "wall-west"),
+            Attributes = new JsonObject(JToken.Parse("""{ "Framings": { "oak": {} }, "Infills": { "daub": {} } }""")),
+        };
+        wall.VariantStrict["layout"] = "wall";
+        wall.VariantStrict["side"] = "west";
+        var guests = new Dictionary<int, GuestWalls.GuestRecord>
+        {
+            [MapUtil.Index3d(10, 60 % 32, 10, 32, 32)] = GuestWalls.Encode(new SidingWallEntity { Block = wall, Pos = cell, Framing = "oak", Infill = "daub" }),
+        };
+        var lights = new Dictionary<(int, int, int), (float, float, float, float)>
+        {
+            [(10, 60, 10)] = (0.25f, 0.25f, 0.25f, 0.25f),
+            [(9, 60, 10)] = (1, 1, 1, 1),
+            [(11, 60, 10)] = (0.5f, 0.75f, 0.5f, 0.5f),
+        };
+        Vec4f LightAt(int x, int y, int z) => lights.TryGetValue((x, y, z), out var l) ? new Vec4f(l.Item1, l.Item2, l.Item3, l.Item4) : new Vec4f(0, 0, 0, 0);
+        static (float, float, float, float) Rgba(Vec4f v) => (v.R, v.G, v.B, v.A);
+
+        var chunk = Fake.Of<IWorldChunk>((name, _) => name == "get_LiveModData" ? new Dictionary<string, object> { ["vssiding:guests"] = guests } : throw new NotSupportedException(name));
+        var accessor = Fake.Of<IBlockAccessor>((name, args) => name switch
+        {
+            nameof(IBlockAccessor.GetBlockRaw) => (int)args[0]! == 10 && (int)args[1]! == 60 && (int)args[2]! == 10 ? host : new Block(),
+            nameof(IBlockAccessor.GetLightRGBs) => args[0] is BlockPos p ? LightAt(p.X, p.InternalY, p.Z) : LightAt((int)args[0]!, (int)args[1]!, (int)args[2]!),
+            nameof(IBlockAccessor.GetChunkAtBlockPos) => chunk,
+            _ => throw new NotSupportedException(name),
+        });
+        var world = Fake.Of<IClientWorldAccessor>((name, _) => name switch
+        {
+            "get_BlockAccessor" => accessor,
+            nameof(IWorldAccessor.GetBlock) => wall,
+            "get_Side" => EnumAppSide.Server,
+            _ => throw new NotSupportedException(name),
+        });
+        var api = Fake.Of<ICoreClientAPI>((name, _) => name switch { "get_World" => world, "get_Side" => EnumAppSide.Client, _ => throw new NotSupportedException(name) });
+        Vec4f? shaderLight = null;
+        var shader = Fake.Of<IStandardShaderProgram>((name, args) => name switch
+        {
+            "set_RgbaLightIn" => shaderLight = (Vec4f)args[0]!,
+            _ => throw new NotSupportedException(name),
+        });
+        // Vanilla's RenderAPIGame seeds RgbaLightIn from the cell's own light, times colorMul.
+        var render = Fake.Of<IRenderAPI>((name, args) => name == nameof(IRenderAPI.PreparedStandardShader)
+            ? (shaderLight = LightAt((int)args[0]!, (int)args[1]!, (int)args[2]!).Mul((Vec4f)args[3]!)) is var _ ? shader : null
+            : throw new NotSupportedException(name));
+        SidingModSystem.ApiRef(host) = api;
+
+        (bool[]? hostable, ICoreClientAPI? capi) = (SidingModSystem.Hostable, SidingModSystem.capi);
+        var marked = new bool[host.BlockId + 1];
+        marked[host.BlockId] = true;
+        (SidingModSystem.Hostable, SidingModSystem.capi) = (marked, api);
+        try
+        {
+            Vec4f open = SidingModSystem.HostedLightRGBsAt(accessor, cell);
+            SidingModSystem.HostedStandardShader(render, 10, 60, 10, new Vec4f(0.5f, 0.5f, 0.5f, 1));
+
+            Assert.Equal((Open: (0.5f, 0.75f, 0.5f, 0.5f), Shader: (0.25f, 0.375f, 0.25f, 0.5f)), (Open: Rgba(open), Shader: Rgba(shaderLight!)));
+        }
+        finally
+        {
+            (SidingModSystem.Hostable, SidingModSystem.capi) = (hostable, capi);
+        }
     }
 
     [Theory]
