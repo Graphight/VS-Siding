@@ -12,3 +12,6 @@ Each row is one block type of the mod, tried in the cell of a wall built for it.
 | butchertable | hosts (3 cells) |
 | ivoryblock | refused: solid side |
 | smokingrack | hosts |
+
+A hosted butcher table with a siding wall, a thin floor or a guest wall above its middle cell drops a finished carcass's bones at that cell instead of setting the bone pile there, and the wall above keeps its layers (#208).
+Without that patch, Butchering's `SetBlock` replaced the wall above with the bone pile outright.
