@@ -68,5 +68,5 @@ A mod's renderer of the same shape is swept with no entry anywhere, as the three
 - In another mod's renderer, a method outside `OnRenderFrame` is patched on its anchor alone, without the reading each vanilla one had; one that starts a matrix somewhere other than the renderer's position would be shifted wrongly in a hosted cell.
 - A game update that changes a vanilla renderer fails the pinned set or method list, which is the prompt to read it again.
 - Every client start reflects over every loaded type and reads the IL of each candidate's `OnRenderFrame`; a dedicated server skips it, and the cost is not timed.
-- Checked by the unit tests, and in a singleplayer game on 2026-12-18: an ingot mold hosted in a wall draws its metal in the mold, and the client log shows no skipped patch.
-- The anvil's work item and outline, and a hosted renderer's light at night, are not yet looked at in game.
+- Checked by the unit tests, and in a singleplayer game on 2026-12-18: an ingot mold and an anvil's work item hosted in a wall draw in place, a lantern on the open side lights the mold at night while one behind the panel does not, and the client log shows no skipped patch.
+- The renderers that draw at a block entity's position (`ShiftEntityMatrix`: hot ground storage, anvil parts) are not yet looked at in game.
