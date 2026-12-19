@@ -11,6 +11,8 @@ using Xunit;
 
 namespace VSSiding.Tests;
 
+// Shares SidingModSystem.Hostable with GapShiftRendererPatchTests, so the two never restore each other's.
+[Collection("SidingModSystem statics")]
 public class SidingWallBlockCollisionTests
 {
     // Cuboidf.Equals compares floats exactly, but RotatedCopy goes through trig, so a

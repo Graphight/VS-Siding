@@ -48,7 +48,7 @@ internal static class EveryOverridePatches
 
     // Tolerates a mod assembly whose client types can't load on the server (or vice versa) -
     // AppDomain enumeration must survive that to reach every other assembly's block types.
-    private static IEnumerable<Type> SafeGetTypes(Assembly assembly)
+    internal static IEnumerable<Type> SafeGetTypes(Assembly assembly)
     {
         try { return assembly.GetTypes(); }
         catch (ReflectionTypeLoadException e) { return e.Types.Where(t => t != null)!; }
